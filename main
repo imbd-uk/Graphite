@@ -129,6 +129,7 @@ local Config = {
 		Rig = 'Auto', -- Auto (your own rig type), R6 or R15
 		RigColour = Color3.fromRGB(163, 162, 165),
 		RigAngle = 25, -- degrees the rig is turned, so its sides catch the light
+		Health = 0.75, -- the rig's health, so the preview bar shows its colours
 
 		Ambient = Color3.fromRGB(170, 170, 180),
 		LightColour = Color3.fromRGB(255, 255, 255),
@@ -146,6 +147,7 @@ local Config = {
 		Skeleton = false,
 		Names = true,
 		Distance = true,
+		HealthBar = true, -- bar on the left of the box
 
 		ShowTeam = true, -- false hides players on your team
 		TeamColours = false, -- colour players by their Roblox team
@@ -161,6 +163,12 @@ local Config = {
 		Outline = true, -- dark outline around text
 		BoxRatio = 1.8, -- box height compared with its width
 		CornerLength = 0.25, -- corner arms, as a share of the box's width and height
+		HealthBarWidth = 2, -- pixels
+		HealthBarGap = 3, -- pixels between the bar and the box
+		HealthColour = Color3.fromRGB(74, 222, 128), -- full health
+		MidHealthColour = Color3.fromRGB(251, 191, 36), -- half
+		LowHealthColour = Color3.fromRGB(248, 113, 113), -- nearly empty
+		HealthBarBackground = Color3.fromRGB(0, 0, 0),
 		UseDisplayName = true,
 		DistanceFormat = '%dm', -- the number is studs
 
@@ -8843,6 +8851,7 @@ local function BuildRig(Kind: string): Model
 	Humanoid.HipHeight = Kind == 'R6' and 0 or 2
 	Humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
 	Humanoid.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+	Humanoid.Health = Humanoid.MaxHealth * Preview.Health
 	Humanoid.Parent = Model
 
 	Model.PrimaryPart = Root
@@ -9447,7 +9456,9 @@ function ESP:Add(Target: Instance, Info: { Name: string?, Colour: Color3? }?)
 		Corners = {},
 		Bones = {},
 		NameText = self:NewText(),
-		DistanceText = self:NewText()
+		DistanceText = self:NewText(),
+		HealthBack = self:NewDrawing('Square', { Filled = true, ZIndex = 1 }),
+		HealthFill = self:NewDrawing('Square', { Filled = true, ZIndex = 2 })
 	}
 
 	for Index = 1, 8 do
@@ -9471,6 +9482,8 @@ function ESP:Remove(Target: Instance)
 	Entry.Box:Remove()
 	Entry.NameText:Remove()
 	Entry.DistanceText:Remove()
+	Entry.HealthBack:Remove()
+	Entry.HealthFill:Remove()
 
 	for _, Line in Entry.Corners do
 		Line:Remove()
@@ -9538,6 +9551,8 @@ function ESP:Hide(Entry: any)
 	Entry.Box.Visible = false
 	Entry.NameText.Visible = false
 	Entry.DistanceText.Visible = false
+	Entry.HealthBack.Visible = false
+	Entry.HealthFill.Visible = false
 
 	for _, Line in Entry.Corners do
 		Line.Visible = false
@@ -9674,6 +9689,7 @@ function ESP:Draw(Entry: any, Camera: Camera, Origin: Vector3): boolean
 		end
 	end
 
+	self:DrawHealth(Entry, Humanoid, Left, Upper, Height)
 	self:DrawSkeleton(Entry, Model, Humanoid, Camera, Colour)
 
 	-- Name above the box
@@ -9704,6 +9720,39 @@ function ESP:Draw(Entry: any, Camera: Camera, Origin: Vector3): boolean
 	end
 
 	return true
+end
+
+
+-- Health bar on the left of the box, coloured from full to empty
+function ESP:DrawHealth(Entry: any, Humanoid: Humanoid?, Left: number, Upper: number, Height: number)
+	local Settings = self.Settings
+	local Back, Fill = Entry.HealthBack, Entry.HealthFill
+
+	if not Settings.HealthBar or not Humanoid or Humanoid.MaxHealth <= 0 then
+		Back.Visible = false
+		Fill.Visible = false
+		return
+	end
+
+	local Health = math.clamp(Humanoid.Health / Humanoid.MaxHealth, 0, 1)
+	local Width = Settings.HealthBarWidth
+	local X = Left - Settings.HealthBarGap - Width
+
+	-- A dark backing one pixel wider all round, so the bar reads on any background
+	Back.Position = Vector2.new(X - 1, Upper - 1)
+	Back.Size = Vector2.new(Width + 2, Height + 2)
+	Back.Color = Settings.HealthBarBackground
+	Back.Visible = true
+
+	local Colour = if Health > 0.5
+		then Settings.MidHealthColour:Lerp(Settings.HealthColour, (Health - 0.5) * 2)
+		else Settings.LowHealthColour:Lerp(Settings.MidHealthColour, Health * 2)
+
+	-- Drains from the top
+	Fill.Position = Vector2.new(X, Upper + Height * (1 - Health))
+	Fill.Size = Vector2.new(Width, Height * Health)
+	Fill.Color = Colour
+	Fill.Visible = Health > 0
 end
 
 
@@ -9825,6 +9874,7 @@ function ESP:AddControls(Parent: any)
 	AddToggle(Main, 'Skeleton', 'Skeleton')
 	AddToggle(Main, 'Names', 'Names')
 	AddToggle(Main, 'Distance', 'Distance')
+	AddToggle(Main, 'HealthBar', 'Health Bar')
 
 	if Limits.Preview then
 		Controls.Preview = Main:ESPPreview({
