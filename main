@@ -140,7 +140,7 @@ local Config = {
 
 	-- Drawing-library ESP (UI:CreateESP); any of these can be passed as options or changed with ESP:Set
 	ESP = {
-		Enabled = true,
+		Enabled = false, -- off until the player turns it on
 		Players = true, -- adds every other player, and players as they join
 
 		Boxes = true,
