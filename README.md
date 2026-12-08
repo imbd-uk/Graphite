@@ -856,7 +856,7 @@ end)
 | `ESP:AddControls(Parent)` | Builds the settings into a tab or section. Returns the controls by option name. |
 | `ESP:Add(Target, Info?)` | Adds a player or any model (an NPC, a vehicle). `Info` can have `Name` and `Colour`. Models are removed when they're destroyed. |
 | `ESP:Remove(Target)` | Stops drawing a target. |
-| `ESP:Destroy()` | Removes every drawing and disconnects everything. |
+| `ESP:Destroy()` | Removes every drawing and disconnects everything. An ESP with a `Parent` is destroyed with its window; one without is yours to destroy. |
 | `ESP.Controls` | The built-in controls by option name (`ESP.Controls.Skeleton`, `ESP.Controls.Preview`). |
 
 ```lua
