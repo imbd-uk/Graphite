@@ -7,6 +7,7 @@ local RunService = game:GetService('RunService')
 local GuiService = game:GetService('GuiService')
 local HttpService = game:GetService('HttpService')
 local StatsService = game:GetService('Stats')
+local Teams = game:GetService('Teams')
 local TextService = game:GetService('TextService')
 local TweenService = game:GetService('TweenService')
 local UserInputService = game:GetService('UserInputService')
@@ -161,6 +162,7 @@ local Config = {
 		TextSize = 14,
 		Font = 2, -- Drawing font: 0 UI, 1 System, 2 Plex, 3 Monospace
 		Outline = true, -- dark outline around text
+		TextGap = 4, -- pixels between the box and the name or distance, so they clear the health bar
 		BoxRatio = 1.8, -- box height compared with its width
 		CornerLength = 0.25, -- corner arms, as a share of the box's width and height
 		HealthBarWidth = 2, -- pixels
@@ -181,6 +183,7 @@ local Config = {
 		MainSection = 'ESP',
 		StyleSection = 'ESP Settings',
 		Preview = true, -- adds a preview row under the toggles
+		TeamSettings = 'Auto', -- Auto (only while the game has teams) or Always
 		MaxDistance = { 0, 5000, 50 },
 		Thickness = { 1, 4, 1 },
 		TextSize = { 10, 24, 1 },
@@ -8080,7 +8083,7 @@ function Window:FindElements(Query: string): { any }
 	local Scored = {}
 
 	for _, Object in self.Elements do
-		if not Object.Row or not Object.Name then continue end
+		if not Object.Row or not Object.Name or not Object.Row.Visible then continue end
 
 		local Name = Object.Name:lower()
 		local Start = Name:find(Search, 1, true)
@@ -9705,7 +9708,7 @@ function ESP:Draw(Entry: any, Camera: Camera, Origin: Vector3): boolean
 			NameText.Text = Name
 		end
 
-		NameText.Position = Vector2.new(Middle.X, Upper - NameText.TextBounds.Y - 2)
+		NameText.Position = Vector2.new(Middle.X, Upper - NameText.TextBounds.Y - Settings.TextGap)
 		NameText.Color = TextColour
 	end
 
@@ -9715,7 +9718,7 @@ function ESP:Draw(Entry: any, Camera: Camera, Origin: Vector3): boolean
 
 	if Settings.Distance then
 		DistanceText.Text = Settings.DistanceFormat:format(math.floor(Distance + 0.5))
-		DistanceText.Position = Vector2.new(Middle.X, Lower + 2)
+		DistanceText.Position = Vector2.new(Middle.X, Lower + Settings.TextGap)
 		DistanceText.Color = TextColour
 	end
 
@@ -9908,6 +9911,26 @@ function ESP:AddControls(Parent: any)
 
 	AddToggle(Style, 'Outline', 'Text Outline')
 	AddToggle(Style, 'UseDisplayName', 'Display Names', 'Show display names instead of usernames')
+
+	-- Team settings only show while the game has teams
+	if Limits.TeamSettings == 'Auto' then
+		local TeamControls = { Controls.ShowTeam, Controls.TeamColours, Controls.TeamColour }
+
+
+		local function RenderTeams()
+			local HasTeams = #Teams:GetTeams() > 0
+
+			for _, Control in TeamControls do
+				Control:SetVisible(HasTeams)
+			end
+		end
+
+
+		RenderTeams()
+
+		table.insert(self.Connections, Teams.ChildAdded:Connect(RenderTeams))
+		table.insert(self.Connections, Teams.ChildRemoved:Connect(RenderTeams))
+	end
 
 	return Controls
 end
