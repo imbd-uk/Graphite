@@ -7730,16 +7730,18 @@ function Window:LayoutStats()
 end
 
 
+-- The round trip Roblox's own performance stats show; Data Ping also counts data processing and reads far too high
 function Window:GetPing(): number
 	local Ok, Value = pcall(function()
-		return StatsService.Network.ServerStatsItem['Data Ping']:GetValue()
+		return StatsService.PerformanceStats.Ping:GetValue()
 	end)
 
 	if Ok and type(Value) == 'number' then
 		return Value
 	end
 
-	return LocalPlayer:GetNetworkPing() * 2000
+	-- Already a round trip, in seconds
+	return LocalPlayer:GetNetworkPing() * 1000
 end
 
 
