@@ -557,32 +557,22 @@ People:PlayerList({
 
 ### ESPPreview
 
-A row that opens a panel showing your own avatar with ESP drawn on it. Wire your ESP settings to it so players can see the result.
+A row that opens a panel with a grey blocky avatar and the ESP drawn on it. It runs the same drawing code as the real ESP, so every change shows straight away. The avatar is R6 if you're R6 and R15 otherwise.
+
+[UI:CreateESP](#esp) adds one for you under its toggles. To put one somewhere else, pass the ESP:
 
 ```lua
-local Preview = Visuals:ESPPreview({ Name = 'ESP Preview' })
-
-Visuals:Toggle({
-	Name = 'Boxes',
-	Default = true,
-	Callback = function(Value: boolean)
-		Preview:Set('Box', Value)
-	end
-})
+Visuals:ESPPreview({ Name = 'ESP Preview', ESP = ESP })
 ```
 
-| Option | Default |
-|---|---|
-| `Name` | `'ESP Preview'` |
-| `Description` | `''` |
-| `Box` | `true` |
-| `PlayerName` | `true` |
-| `Distance` | `true` |
-| `Health` | `true` |
-| `BoxColour` | theme text colour |
-| `NameColour` | theme text colour |
+| Option | Default | Description |
+|---|---|---|
+| `Name` | `'ESP Preview'` | |
+| `Description` | `''` | |
+| `ESP` | none | The ESP to show. Without one, the preview keeps its own settings from `Config.ESP`. |
+| `Rig` | `'Auto'` | `'Auto'` (your own rig type), `'R6'` or `'R15'`. |
 
-**Methods:** `:Set(Option, Value)` where `Option` is `'Box'`, `'PlayerName'`, `'Distance'`, `'Health'`, `'BoxColour'` or `'NameColour'`.
+**Methods:** `:Set(Option, Value)` takes any [ESP option](#options); with an ESP attached it changes the real ESP too. `:SetRig(Rig)`, `:SetOpen(Open)`.
 
 ---
 
@@ -754,18 +744,37 @@ Window:SetStatsPosition('TopCentre')
 
 ## ESP
 
-Boxes, corner boxes, skeletons, names and distance, drawn with the executor's **Drawing** library so they sit over the game. It needs a client with `Drawing`; without one, `UI:CreateESP` prints a warning and draws nothing.
+Boxes, corner boxes, skeletons, names and distance, drawn with the executor's **Drawing** library so they sit over the game. On a client without `Drawing` it draws with frames in a gui of its own instead (`GuiFallback`).
+
+### Built-in settings
+
+Give `CreateESP` a `Parent` and it builds its own settings into your UI, with a [preview](#esppreview). A tab gets two sections, **ESP** and **ESP Settings**; a section gets every control added to it.
+
+```lua
+-- Its own tab
+local Visuals = Window:CreateTab({ Name = 'Visuals', Icon = 'eye' })
+local ESP = UI:CreateESP({ Parent = Visuals })
+
+-- Or inside a section you've already made, on any tab
+local ESP = UI:CreateESP({ Parent = Home:CreateSection({ Name = 'ESP' }) })
+```
+
+Players get toggles for the box, corner boxes, skeleton, names and distance, plus show team, team colours, both colours, max distance, thickness, text size, font, text outline and display names. The controls use flags (`ESP.Boxes`, `ESP.Colour` and so on), so they save with configs. Options you pass become the starting values:
 
 ```lua
 local ESP = UI:CreateESP({
-	Boxes = false,
+	Parent = Visuals,
 	Corners = true,
 	Skeleton = true,
 	ShowTeam = false
 })
 ```
 
-Every other player is added automatically, including players who join later. Each setting can be changed live, so it's easy to wire to your own controls:
+You can also add the settings later with `ESP:AddControls(TabOrSection)`. Leave `Parent` out for an ESP with no UI.
+
+### Your own controls
+
+Every setting can be changed live, so it's easy to wire to controls of your own instead:
 
 ```lua
 Visuals:Toggle({
@@ -775,15 +784,9 @@ Visuals:Toggle({
 		ESP:Set('Skeleton', Value)
 	end
 })
-
-Visuals:ColorPicker({
-	Name = 'ESP Colour',
-	Default = Color3.new(1, 1, 1),
-	Callback = function(Colour: Color3)
-		ESP:Set('Colour', Colour)
-	end
-})
 ```
+
+Every other player is added automatically, including players who join later.
 
 ### Options
 
@@ -813,6 +816,9 @@ All of them are in `UI.Config.ESP` too, as the defaults.
 | `CornerLength` | `0.25` | Corner arm length, as a share of the box. |
 | `UseDisplayName` | `true` | Shows display names instead of usernames. |
 | `DistanceFormat` | `'%dm'` | How the distance reads. The number is in studs. |
+| `Parent` | none | A tab or section to build the settings into. Set at creation only. |
+| `GuiFallback` | `true` | Without `Drawing`, draws with frames instead. `false` to draw nothing. |
+| `FlagPrefix` | `'ESP'` | Start of the controls' flag names. `''` to not save them with configs. |
 
 ### Colours
 
@@ -838,16 +844,18 @@ end)
 
 | Method | Description |
 |---|---|
-| `ESP:Set(Option, Value)` | Changes any option above. |
+| `ESP:Set(Option, Value)` | Changes any option above. Built-in controls update to match. |
+| `ESP:AddControls(Parent)` | Builds the settings into a tab or section. Returns the controls by option name. |
 | `ESP:Add(Target, Info?)` | Adds a player or any model (an NPC, a vehicle). `Info` can have `Name` and `Colour`. Models are removed when they're destroyed. |
 | `ESP:Remove(Target)` | Stops drawing a target. |
 | `ESP:Destroy()` | Removes every drawing and disconnects everything. |
+| `ESP.Controls` | The built-in controls by option name (`ESP.Controls.Skeleton`, `ESP.Controls.Preview`). |
 
 ```lua
 ESP:Add(workspace.Boss, { Name = 'Boss', Colour = Color3.fromRGB(251, 191, 36) })
 ```
 
-Targets are hidden while they're dead, off screen or beyond `MaxDistance`. `UI.Drawing` is the Drawing library the ESP uses; set it before `UI:CreateESP` to use a different one.
+Targets are hidden while they're dead, off screen or beyond `MaxDistance`. `UI.Drawing` is the Drawing library the ESP uses; set it before `UI:CreateESP` to use a different one. `UI:GuiDrawing(Parent)` returns the frame-based stand-in that the preview and the fallback use.
 
 ---
 
@@ -887,8 +895,9 @@ local Window = UI:Create({ Name = 'My Game' })
 | `CommandBar` | | `Enabled`, `Key`, `Position`, `CloseAfterRunning`, `MaxSuggestions`, `HistorySize`, `BuiltInCommands` |
 | `Console` | | `OpenOnRun`, `MaxEntries` |
 | `MobileButton` | | `Enabled`, `Show` (`'Auto'` or `'Always'`), size and drag settings |
-| `ESPPreview` | | Panel size, camera and lighting |
+| `ESPPreview` | | Panel size, camera, lighting, `Rig`, `RigColour`, `RigAngle` |
 | `ESP` | | Defaults for `UI:CreateESP`. See [ESP](#esp). |
+| `ESPControls` | | Section names, `Preview`, slider ranges and the fallback gui's `GuiDisplayOrder` |
 | `Stats` | | `Enabled`, `Position`, `UpdateRate`, `GoodPing`, `OkPing`, `Region` |
 | `PlayerList` | | `ShowSelf`, `Spectate`, `SelfTag`, `EmptyText` |
 | `Settings` | | `Enabled`, `Folder`, default theme, scale, transparency and background values |
