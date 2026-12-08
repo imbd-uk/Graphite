@@ -134,6 +134,35 @@ local Config = {
 		ShadowColour = Color3.fromRGB(0, 0, 0)
 	},
 
+	-- Drawing-library ESP (UI:CreateESP); any of these can be passed as options or changed with ESP:Set
+	ESP = {
+		Enabled = true,
+		Players = true, -- adds every other player, and players as they join
+
+		Boxes = true,
+		Corners = false, -- corner brackets; can be used with or instead of Boxes
+		Skeleton = false,
+		Names = true,
+		Distance = true,
+
+		ShowTeam = true, -- false hides players on your team
+		TeamColours = false, -- colour players by their Roblox team
+		Colour = Color3.fromRGB(255, 255, 255),
+		TeamColour = Color3.fromRGB(74, 222, 128), -- teammates, when TeamColours is off
+		-- TextColour = Color3, -- names and distance; leave out to match the box
+		-- ColourFunction = function(Target) return Color3? end, -- your own rules; nil falls through to the above
+
+		MaxDistance = 1000, -- studs; 0 for no limit
+		Thickness = 1,
+		TextSize = 14,
+		Font = 2, -- Drawing font: 0 UI, 1 System, 2 Plex, 3 Monospace
+		Outline = true, -- dark outline around text
+		BoxRatio = 1.8, -- box height compared with its width
+		CornerLength = 0.25, -- corner arms, as a share of the box's width and height
+		UseDisplayName = true,
+		DistanceFormat = '%dm' -- the number is studs
+	},
+
 	Stats = {
 		Enabled = true, -- shown by default; players can turn it off in Settings
 		Position = 'TopRight', -- TopRight, TopLeft, TopCentre
@@ -8935,6 +8964,485 @@ function ESPPreviewElement:Destroy()
 	end
 
 	Element.Destroy(self)
+end
+
+
+-- ESP (drawn with the executor's Drawing library, so it sits over the game rather than inside the UI)
+
+local ESP = {}
+ESP.__index = ESP
+
+-- Read when an ESP is created; set it first to use another library (or a stand-in for testing)
+UI.Drawing = Drawing
+
+-- Bones run between named points; a point is a part plus a height offset (a share of half the part's height)
+local R15Bones = {
+	{ 'Head', 'UpperTorso' },
+	{ 'UpperTorso', 'LowerTorso' },
+	{ 'UpperTorso', 'LeftUpperArm' },
+	{ 'LeftUpperArm', 'LeftLowerArm' },
+	{ 'LeftLowerArm', 'LeftHand' },
+	{ 'UpperTorso', 'RightUpperArm' },
+	{ 'RightUpperArm', 'RightLowerArm' },
+	{ 'RightLowerArm', 'RightHand' },
+	{ 'LowerTorso', 'LeftUpperLeg' },
+	{ 'LeftUpperLeg', 'LeftLowerLeg' },
+	{ 'LeftLowerLeg', 'LeftFoot' },
+	{ 'LowerTorso', 'RightUpperLeg' },
+	{ 'RightUpperLeg', 'RightLowerLeg' },
+	{ 'RightLowerLeg', 'RightFoot' }
+}
+
+local R15Points = {}
+
+for _, Bone in R15Bones do
+	R15Points[Bone[1]] = { Bone[1], 0 }
+	R15Points[Bone[2]] = { Bone[2], 0 }
+end
+
+-- R6 limbs are single parts, so its joints sit at the ends of them
+local R6Points = {
+	Head = { 'Head', 0 },
+	Neck = { 'Torso', 1 },
+	Pelvis = { 'Torso', -1 },
+	LeftShoulder = { 'Left Arm', 0.75 },
+	LeftHand = { 'Left Arm', -1 },
+	RightShoulder = { 'Right Arm', 0.75 },
+	RightHand = { 'Right Arm', -1 },
+	LeftHip = { 'Left Leg', 1 },
+	LeftFoot = { 'Left Leg', -1 },
+	RightHip = { 'Right Leg', 1 },
+	RightFoot = { 'Right Leg', -1 }
+}
+
+local R6Bones = {
+	{ 'Head', 'Neck' },
+	{ 'Neck', 'Pelvis' },
+	{ 'Neck', 'LeftShoulder' },
+	{ 'LeftShoulder', 'LeftHand' },
+	{ 'Neck', 'RightShoulder' },
+	{ 'RightShoulder', 'RightHand' },
+	{ 'Pelvis', 'LeftHip' },
+	{ 'LeftHip', 'LeftFoot' },
+	{ 'Pelvis', 'RightHip' },
+	{ 'RightHip', 'RightFoot' }
+}
+
+local MaxBones = math.max(#R15Bones, #R6Bones)
+
+
+-- Centre of the body, and how far the box reaches above and below it
+local function BodyBounds(Model: Model, Humanoid: Humanoid?): (Vector3?, number, number)
+	local Root = Model:FindFirstChild('HumanoidRootPart')
+
+	if Humanoid and Root and Root:IsA('BasePart') then
+		if Humanoid.RigType == Enum.HumanoidRigType.R6 then
+			return Root.Position, 3, 3.5
+		end
+
+		-- R15 scales with the avatar, from the hip height
+		local Scale = math.clamp((Humanoid.HipHeight + Root.Size.Y / 2) / 3, 0.5, 3)
+		return Root.Position, 3 * Scale, 3.5 * Scale
+	end
+
+	local Ok, Frame, Size = pcall(Model.GetBoundingBox, Model)
+	if not Ok then return nil, 0, 0 end
+
+	return Frame.Position, Size.Y / 2, Size.Y / 2
+end
+
+
+local function IsTeammate(Player: Player?): boolean
+	return Player ~= nil and Player.Team ~= nil and Player.Team == LocalPlayer.Team
+end
+
+
+local function SetLine(Line: any, From: Vector2, To: Vector2, Colour: Color3)
+	Line.From = From
+	Line.To = To
+	Line.Color = Colour
+	Line.Visible = true
+end
+
+
+function UI:CreateESP(Options: { [string]: any }?)
+	return ESP.new(UI:Validate(table.clone(Config.ESP), Options))
+end
+
+
+function ESP.new(Settings: { [string]: any })
+	local self = setmetatable({
+		Settings = Settings,
+		Drawing = UI.Drawing,
+		Targets = {},
+		Points = {}, -- this frame's projected skeleton points, reused
+		Destroyed = false,
+
+		Connections = {}
+	}, ESP)
+
+	self:Init()
+
+	return self
+end
+
+
+function ESP:Init()
+	if not self.Drawing then
+		warn('[Graphite] ESP needs the Drawing library, which this client does not have')
+		return
+	end
+
+	if self.Settings.Players then
+		for _, Player in Players:GetPlayers() do
+			if Player ~= LocalPlayer then
+				self:Add(Player)
+			end
+		end
+
+		table.insert(self.Connections, Players.PlayerAdded:Connect(function(Player: Player)
+			self:Add(Player)
+		end))
+
+		table.insert(self.Connections, Players.PlayerRemoving:Connect(function(Player: Player)
+			self:Remove(Player)
+		end))
+	end
+
+	table.insert(self.Connections, RunService.RenderStepped:Connect(function()
+		if not self.Settings.Enabled then return end
+		self:Update()
+	end))
+end
+
+
+function ESP:NewDrawing(Kind: string, Properties: { [string]: any }): any
+	local Object = self.Drawing.new(Kind)
+	Object.Visible = false
+
+	for Property, Value in Properties do
+		Object[Property] = Value
+	end
+
+	return Object
+end
+
+
+function ESP:NewText(): any
+	local Settings = self.Settings
+
+	return self:NewDrawing('Text', {
+		Center = true,
+		Outline = Settings.Outline,
+		Size = Settings.TextSize,
+		Font = Settings.Font
+	})
+end
+
+
+-- Players are added for you; add anything else (an NPC, a vehicle) with an optional Name and Colour
+function ESP:Add(Target: Instance, Info: { Name: string?, Colour: Color3? }?)
+	if self.Destroyed or not self.Drawing or self.Targets[Target] then return end
+
+	local IsPlayer = Target:IsA('Player')
+	local Thickness = self.Settings.Thickness
+
+	local Entry = {
+		Player = IsPlayer and Target or nil,
+		Model = not IsPlayer and Target or nil,
+		Name = Info and Info.Name,
+		Colour = Info and Info.Colour,
+		Shown = false,
+
+		Box = self:NewDrawing('Square', { Filled = false, Thickness = Thickness }),
+		Corners = {},
+		Bones = {},
+		NameText = self:NewText(),
+		DistanceText = self:NewText()
+	}
+
+	for Index = 1, 8 do
+		Entry.Corners[Index] = self:NewDrawing('Line', { Thickness = Thickness })
+	end
+
+	for Index = 1, MaxBones do
+		Entry.Bones[Index] = self:NewDrawing('Line', { Thickness = Thickness })
+	end
+
+	self.Targets[Target] = Entry
+end
+
+
+function ESP:Remove(Target: Instance)
+	local Entry = self.Targets[Target]
+	if not Entry then return end
+
+	self.Targets[Target] = nil
+
+	Entry.Box:Remove()
+	Entry.NameText:Remove()
+	Entry.DistanceText:Remove()
+
+	for _, Line in Entry.Corners do
+		Line:Remove()
+	end
+
+	for _, Line in Entry.Bones do
+		Line:Remove()
+	end
+end
+
+
+-- Changes a setting live, e.g. ESP:Set('Skeleton', true) or ESP:Set('Colour', Color3.new(1, 0, 0))
+function ESP:Set(Option: string, Value: any)
+	self.Settings[Option] = Value
+
+	if Option == 'Enabled' and not Value then
+		for _, Entry in self.Targets do
+			self:Hide(Entry)
+		end
+	elseif Option == 'Thickness' or Option == 'TextSize' or Option == 'Font' or Option == 'Outline' then
+		self:Restyle()
+	end
+end
+
+
+function ESP:Restyle()
+	local Settings = self.Settings
+
+	for _, Entry in self.Targets do
+		Entry.Box.Thickness = Settings.Thickness
+
+		for _, Line in Entry.Corners do
+			Line.Thickness = Settings.Thickness
+		end
+
+		for _, Line in Entry.Bones do
+			Line.Thickness = Settings.Thickness
+		end
+
+		for _, Text in { Entry.NameText, Entry.DistanceText } do
+			Text.Size = Settings.TextSize
+			Text.Font = Settings.Font
+			Text.Outline = Settings.Outline
+		end
+	end
+end
+
+
+function ESP:Hide(Entry: any)
+	if not Entry.Shown then return end
+	Entry.Shown = false
+
+	Entry.Box.Visible = false
+	Entry.NameText.Visible = false
+	Entry.DistanceText.Visible = false
+
+	for _, Line in Entry.Corners do
+		Line.Visible = false
+	end
+
+	for _, Line in Entry.Bones do
+		Line.Visible = false
+	end
+end
+
+
+-- ColourFunction first, then the entry's own colour, team colours and the teammate colour
+function ESP:ColourFor(Entry: any, Teammate: boolean): Color3
+	local Settings = self.Settings
+	local Custom = Settings.ColourFunction
+
+	if Custom then
+		local Ok, Colour = pcall(Custom, Entry.Player or Entry.Model)
+
+		if Ok and typeof(Colour) == 'Color3' then
+			return Colour
+		end
+	end
+
+	if Entry.Colour then return Entry.Colour end
+
+	local Player = Entry.Player
+
+	if Settings.TeamColours and Player and Player.Team then
+		return Player.TeamColor.Color
+	end
+
+	return Teammate and Settings.TeamColour or Settings.Colour
+end
+
+
+function ESP:Update()
+	local Camera = workspace.CurrentCamera
+	if not Camera then return end
+
+	local Origin = Camera.CFrame.Position
+
+	for Target, Entry in self.Targets do
+		-- Added models go when they're destroyed; players leave through PlayerRemoving
+		if Entry.Model and not Entry.Model.Parent then
+			self:Remove(Target)
+			continue
+		end
+
+		if not self:Draw(Entry, Camera, Origin) then
+			self:Hide(Entry)
+		end
+	end
+end
+
+
+-- Returns false when the target shouldn't show this frame
+function ESP:Draw(Entry: any, Camera: Camera, Origin: Vector3): boolean
+	local Settings = self.Settings
+	local Player = Entry.Player
+	local Model = if Player then Player.Character else Entry.Model
+	if not Model then return false end
+
+	local Humanoid = Model:FindFirstChildOfClass('Humanoid')
+	if Humanoid and Humanoid.Health <= 0 then return false end
+
+	local Teammate = IsTeammate(Player)
+	if Teammate and not Settings.ShowTeam then return false end
+
+	local Centre, Up, Down = BodyBounds(Model, Humanoid)
+	if not Centre then return false end
+
+	local Distance = (Centre - Origin).Magnitude
+	if Settings.MaxDistance > 0 and Distance > Settings.MaxDistance then return false end
+
+	local Middle, OnScreen = Camera:WorldToViewportPoint(Centre)
+	if not OnScreen then return false end
+
+	local Top = Camera:WorldToViewportPoint(Centre + Vector3.yAxis * Up)
+	local Bottom = Camera:WorldToViewportPoint(Centre - Vector3.yAxis * Down)
+
+	local Height = math.abs(Bottom.Y - Top.Y)
+	local Width = Height / Settings.BoxRatio
+	local Left, Upper = Middle.X - Width / 2, Top.Y
+	local Right, Lower = Left + Width, Upper + Height
+
+	local Colour = self:ColourFor(Entry, Teammate)
+	local TextColour = Settings.TextColour or Colour
+
+	Entry.Shown = true
+
+	-- Box
+	local Box = Entry.Box
+	Box.Visible = Settings.Boxes
+
+	if Settings.Boxes then
+		Box.Position = Vector2.new(Left, Upper)
+		Box.Size = Vector2.new(Width, Height)
+		Box.Color = Colour
+	end
+
+	-- Corners; the horizontal arms reach half a line past the corner so the two arms meet cleanly
+	local Corners = Entry.Corners
+
+	if Settings.Corners then
+		local ArmX, ArmY = Width * Settings.CornerLength, Height * Settings.CornerLength
+		local Pad = Settings.Thickness / 2
+
+		SetLine(Corners[1], Vector2.new(Left - Pad, Upper), Vector2.new(Left + ArmX, Upper), Colour)
+		SetLine(Corners[2], Vector2.new(Left, Upper), Vector2.new(Left, Upper + ArmY), Colour)
+		SetLine(Corners[3], Vector2.new(Right + Pad, Upper), Vector2.new(Right - ArmX, Upper), Colour)
+		SetLine(Corners[4], Vector2.new(Right, Upper), Vector2.new(Right, Upper + ArmY), Colour)
+		SetLine(Corners[5], Vector2.new(Left - Pad, Lower), Vector2.new(Left + ArmX, Lower), Colour)
+		SetLine(Corners[6], Vector2.new(Left, Lower), Vector2.new(Left, Lower - ArmY), Colour)
+		SetLine(Corners[7], Vector2.new(Right + Pad, Lower), Vector2.new(Right - ArmX, Lower), Colour)
+		SetLine(Corners[8], Vector2.new(Right, Lower), Vector2.new(Right, Lower - ArmY), Colour)
+	else
+		for _, Line in Corners do
+			Line.Visible = false
+		end
+	end
+
+	self:DrawSkeleton(Entry, Model, Humanoid, Camera, Colour)
+
+	-- Name above the box
+	local NameText = Entry.NameText
+	NameText.Visible = Settings.Names
+
+	if Settings.Names then
+		local Name = Entry.Name
+			or (Player and (Settings.UseDisplayName and Player.DisplayName or Player.Name))
+			or Model.Name
+
+		if NameText.Text ~= Name then
+			NameText.Text = Name
+		end
+
+		NameText.Position = Vector2.new(Middle.X, Upper - NameText.TextBounds.Y - 2)
+		NameText.Color = TextColour
+	end
+
+	-- Distance under it
+	local DistanceText = Entry.DistanceText
+	DistanceText.Visible = Settings.Distance
+
+	if Settings.Distance then
+		DistanceText.Text = Settings.DistanceFormat:format(math.floor(Distance + 0.5))
+		DistanceText.Position = Vector2.new(Middle.X, Lower + 2)
+		DistanceText.Color = TextColour
+	end
+
+	return true
+end
+
+
+function ESP:DrawSkeleton(Entry: any, Model: Model, Humanoid: Humanoid?, Camera: Camera, Colour: Color3)
+	local Lines = Entry.Bones
+	local Count = 0
+
+	if self.Settings.Skeleton and Humanoid then
+		local R6 = Humanoid.RigType == Enum.HumanoidRigType.R6
+		local Specs = R6 and R6Points or R15Points
+		local Points = self.Points
+
+		table.clear(Points)
+
+		-- Each point is projected once; false marks one that's missing or behind the camera
+		for Name, Spec in Specs do
+			local Part = Model:FindFirstChild(Spec[1])
+			Points[Name] = false
+
+			if Part and Part:IsA('BasePart') then
+				local World = (Part.CFrame * CFrame.new(0, Part.Size.Y / 2 * Spec[2], 0)).Position
+				local Screen = Camera:WorldToViewportPoint(World)
+
+				if Screen.Z > 0 then
+					Points[Name] = Vector2.new(Screen.X, Screen.Y)
+				end
+			end
+		end
+
+		for _, Bone in R6 and R6Bones or R15Bones do
+			local From, To = Points[Bone[1]], Points[Bone[2]]
+
+			if From and To then
+				Count += 1
+				SetLine(Lines[Count], From, To, Colour)
+			end
+		end
+	end
+
+	for Index = Count + 1, MaxBones do
+		Lines[Index].Visible = false
+	end
+end
+
+
+function ESP:Destroy()
+	if self.Destroyed then return end
+	self.Destroyed = true
+
+	DisconnectAll(self.Connections)
+
+	for Target in self.Targets do
+		self:Remove(Target)
+	end
 end
 
 
