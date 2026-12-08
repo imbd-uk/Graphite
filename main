@@ -9016,6 +9016,10 @@ function ESPPreviewElement:BuildPanel()
 		Parent = self.Viewport
 	})
 
+	-- Cancels the panel's UIScale (see Unscale), so lines never shrink below a pixel and vanish
+	self.Overlay = Overlay
+	self.Counter = Create('UIScale', { Parent = Overlay })
+
 	-- The same ESP code as in game, drawn into the overlay with the preview's camera
 	self.Drawer = ESP.new(self.Settings, {
 		Drawing = UI:GuiDrawing(Overlay),
@@ -9045,6 +9049,13 @@ function ESPPreviewElement:BuildPanel()
 		end
 	end)
 
+	-- Follows the window when the UI scale resizes it
+	self:Connect(Owner.Main:GetPropertyChangedSignal('AbsoluteSize'), function()
+		if self.Open then
+			self:Place()
+		end
+	end)
+
 	-- Once moved by hand it stops following the window
 	Owner:DragHandle(Top, self.Panel, self, function()
 		self.Moved = true
@@ -9052,9 +9063,9 @@ function ESPPreviewElement:BuildPanel()
 end
 
 
--- Projects into the overlay's own pixels; the panel's UIScale is undone because the overlay is scaled too
+-- Projects into the overlay, whose pixels are real screen pixels
 function ESPPreviewElement:Project(Camera: Camera, Point: Vector3): (Vector3, boolean)
-	local Size = self.Viewport.AbsoluteSize / self.Scale.Scale
+	local Size = self.Viewport.AbsoluteSize
 	local Half = math.tan(math.rad(Camera.FieldOfView) / 2)
 	local Local = Camera.CFrame:PointToObjectSpace(Point)
 	local Depth = -Local.Z
@@ -9116,8 +9127,21 @@ function ESPPreviewElement:Fit()
 end
 
 
+-- The ESP draws at real pixel sizes, as it does in game; at 80% UI scale a 1 pixel line would otherwise be 0.8 and can disappear
+function ESPPreviewElement:Unscale()
+	local Scale = self.Scale.Scale
+	if Scale <= 0 or Scale == self.DrawScale then return end
+
+	self.DrawScale = Scale
+	self.Overlay.Size = UDim2.fromScale(Scale, Scale)
+	self.Counter.Scale = 1 / Scale
+end
+
+
 function ESPPreviewElement:Render()
 	if not self.Model then return end
+
+	self:Unscale()
 
 	-- The name follows the same display-name setting as in game
 	local Entry = self.Drawer.Targets[self.Model]
