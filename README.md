@@ -39,8 +39,24 @@ A clean, minimal UI library for Roblox. Everything is built in code, scales with
 
 ## Installation
 
+Graphite runs on the client only. It parents itself to the player's `PlayerGui`.
+
+### Loadstring (one line)
+
+Where `loadstring` and `game:HttpGet` are available, you don't need to add any scripts:
+
+```lua
+local UI = loadstring(game:HttpGet('https://raw.githubusercontent.com/imbd-uk/Graphite/main/main'))()
+```
+
+Graphite downloads its icon list from this repo by itself. Use `UI` exactly like the [Quick start](#quick-start) below; just leave out the `require` line.
+
+### ModuleScript (Roblox Studio)
+
+A normal Roblox game can't use `loadstring` or `HttpGet` on the client, so add the files instead:
+
 1. Create a **ModuleScript** named `Graphite` in `ReplicatedStorage` and paste in the contents of `main`.
-2. Graphite needs its icon list: put a ModuleScript named `Icons` **inside** `Graphite`.
+2. Create a **ModuleScript** named `Icons` **inside** `Graphite` and paste in the contents of `icons`.
 3. Require it from a **LocalScript**, for example in `StarterPlayerScripts`.
 
 ```
@@ -49,7 +65,7 @@ ReplicatedStorage
     └── Icons     (ModuleScript)
 ```
 
-Graphite runs on the client only. It parents itself to the player's `PlayerGui`.
+If the icon list can't be found or downloaded, Graphite still works. It prints one warning and leaves the icons blank.
 
 ## Quick start
 
@@ -121,7 +137,7 @@ All options use PascalCase. Every option is optional; anything you leave out use
 | `Window:SetAccent(Color3?)` | Overrides the theme's accent colour. `nil` goes back to the theme's. |
 | `Window:SetScale(Percent)` | UI scale, 50–150. |
 | `Window:SetTransparency(Percent)` | Window transparency, 0–80. |
-| `Window:SetPlexusFps(Fps)` | Frame rate of the animated background, 10–144. |
+| `Window:SetPlexusFps(Fps)` | Frame rate of the animated background, 30–120. |
 | `Window:SetNotificationPosition(Position)` | `'BottomRight'`, `'TopRight'`, `'BottomLeft'` or `'TopLeft'`. |
 | `Window:SetRegion(Text?)` | Text at the end of the stats bar, e.g. `'EU'`. |
 | `Window:SetStatsVisible(Visible)` | Shows or hides the stats bar. |
@@ -532,7 +548,7 @@ People:PlayerList({
 
 | Option | Default | Description |
 |---|---|---|
-| `ShowSelf` | `true` | Includes the local player, tagged "You". |
+| `ShowSelf` | `false` | Includes the local player, tagged "You". |
 | `Spectate` | `true` | Adds a Spectate button that moves the camera to that player. |
 | `Actions` | `{}` | List of `{ Name, Callback(Player), Style }`. `Style` is `'Danger'` for red text. |
 
@@ -744,6 +760,7 @@ local Window = UI:Create({ Name = 'My Game' })
 
 | Key | Default | Description |
 |---|---|---|
+| `IconsUrl` | this repo's `icons` file | Where a loadstring copy downloads its icon list. |
 | `ToggleKey` | `RightShift` | Default key to show and hide the window. |
 | `WindowSize` | `UDim2.fromScale(0.4, 0.5)` | Window size, in screen scale. |
 | `TextScale` | `1` | Multiplies all text sizes. |
