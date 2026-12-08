@@ -794,7 +794,7 @@ All of them are in `UI.Config.ESP` too, as the defaults.
 
 | Option | Default | Description |
 |---|---|---|
-| `Enabled` | `true` | Turns the whole ESP on or off. |
+| `Enabled` | `false` | Turns the whole ESP on or off. Off by default, so nothing draws until the player turns it on. |
 | `Players` | `true` | Adds every other player automatically. Set at creation only. |
 | `Boxes` | `true` | Full box around each target. |
 | `Corners` | `false` | Corner brackets. Works with or instead of `Boxes`. |
