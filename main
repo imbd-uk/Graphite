@@ -54,6 +54,7 @@ local Config = {
 	ToggleKey = Enum.KeyCode.RightShift,
 
 	WindowSize = UDim2.fromScale(0.4, 0.5),
+	SizeScale = 0.8, -- size of the whole UI at 100% scale; Studio's small viewport makes it look smaller than in game
 	TextScale = 1,
 
 	-- Grey text: descriptions, notification messages, usernames, hints and search boxes
@@ -5785,8 +5786,14 @@ function Window:SyncControl(Name: string, Value: any)
 end
 
 
+-- The player's scale setting, applied to Config.SizeScale
+function Window:GetScale(): number
+	return self.Settings.Scale / 100 * Config.SizeScale
+end
+
+
 function Window:UpdateWindowSize()
-	local Scale = self.Settings.Scale / 100
+	local Scale = self:GetScale()
 	local Size = Config.WindowSize
 
 	self.WindowSize = UDim2.new(Size.X.Scale * Scale, Size.X.Offset, Size.Y.Scale * Scale, Size.Y.Offset)
@@ -5801,7 +5808,7 @@ function Window:RenderScale()
 	end
 
 	for _, Object in self.Scales do
-		Object.Scale = self.Settings.Scale / 100
+		Object.Scale = self:GetScale()
 	end
 
 	if self.Stats then
@@ -7897,7 +7904,7 @@ function Window:StatsShift(Right: boolean): number
 	if not Settings or not Settings.ShowStats then return 0 end
 	if Settings.StatsPosition ~= (Right and 'TopRight' or 'TopLeft') then return 0 end
 
-	return Config.Stats.Height * Settings.Scale / 100 + 0.01
+	return Config.Stats.Height * self:GetScale() + 0.01
 end
 
 
@@ -8041,7 +8048,7 @@ function Window:ShowTooltip(Object: any)
 		if self.TooltipTarget ~= Object or self.Destroyed then return end
 
 		local Screen = self.Gui.AbsoluteSize
-		local Scale = self.Settings.Scale / 100
+		local Scale = self:GetScale()
 
 		self.TooltipLabel.Text = Object.Tooltip
 		self.TooltipLabel.TextSize = math.max(10, math.floor(Screen.Y * Config.Tooltip.TextHeight * Scale))
@@ -8584,7 +8591,7 @@ function Window:BuildMobileButton()
 	end
 
 	table.insert(self.Scales, Create('UIScale', {
-		Scale = self.Settings.Scale / 100,
+		Scale = self:GetScale(),
 		Parent = Button
 	}))
 
@@ -8648,7 +8655,7 @@ function Window:RenderMobileButton()
 		local Shift = 0
 
 		if Settings.ShowStats and Settings.StatsPosition == 'TopCentre' then
-			Shift = Config.Stats.Height * Settings.Scale / 100 + 0.01
+			Shift = Config.Stats.Height * self:GetScale() + 0.01
 		end
 
 		Button.Position = UDim2.new(0.5, 0, Shift, GuiService:GetGuiInset().Y + 8)
@@ -9044,7 +9051,7 @@ function ESPPreviewElement:BuildPanel()
 	})
 
 	self.Scale = Create('UIScale', {
-		Scale = Owner.Settings.Scale / 100,
+		Scale = Owner:GetScale(),
 		Parent = self.Panel
 	})
 
