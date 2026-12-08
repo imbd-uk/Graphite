@@ -30,6 +30,7 @@ A clean, minimal UI library for Roblox. Everything is built in code, scales with
 - [Themes](#themes)
 - [Settings tab](#settings-tab)
 - [Stats bar and mobile button](#stats-bar-and-mobile-button)
+- [ESP](#esp)
 - [Configuration](#configuration)
 - [Icons](#icons)
 - [Errors and cleanup](#errors-and-cleanup)
@@ -751,6 +752,105 @@ Window:SetStatsPosition('TopCentre')
 
 ---
 
+## ESP
+
+Boxes, corner boxes, skeletons, names and distance, drawn with the executor's **Drawing** library so they sit over the game. It needs a client with `Drawing`; without one, `UI:CreateESP` prints a warning and draws nothing.
+
+```lua
+local ESP = UI:CreateESP({
+	Boxes = false,
+	Corners = true,
+	Skeleton = true,
+	ShowTeam = false
+})
+```
+
+Every other player is added automatically, including players who join later. Each setting can be changed live, so it's easy to wire to your own controls:
+
+```lua
+Visuals:Toggle({
+	Name = 'Skeleton',
+	Flag = 'EspSkeleton',
+	Callback = function(Value: boolean)
+		ESP:Set('Skeleton', Value)
+	end
+})
+
+Visuals:ColorPicker({
+	Name = 'ESP Colour',
+	Default = Color3.new(1, 1, 1),
+	Callback = function(Colour: Color3)
+		ESP:Set('Colour', Colour)
+	end
+})
+```
+
+### Options
+
+All of them are in `UI.Config.ESP` too, as the defaults.
+
+| Option | Default | Description |
+|---|---|---|
+| `Enabled` | `true` | Turns the whole ESP on or off. |
+| `Players` | `true` | Adds every other player automatically. Set at creation only. |
+| `Boxes` | `true` | Full box around each target. |
+| `Corners` | `false` | Corner brackets. Works with or instead of `Boxes`. |
+| `Skeleton` | `false` | Lines between the joints. Works on R6 and R15. |
+| `Names` | `true` | Name above the box. |
+| `Distance` | `true` | Distance under the box. |
+| `ShowTeam` | `true` | `false` hides players on your team. |
+| `TeamColours` | `false` | Colours each player with their Roblox team colour. |
+| `Colour` | white | Colour for everyone else. |
+| `TeamColour` | green | Colour for teammates, when `TeamColours` is off. |
+| `TextColour` | none | Colour for names and distance. Leave it out to match the box. |
+| `ColourFunction` | none | `function(Target) -> Color3?` for your own rules. See below. |
+| `MaxDistance` | `1000` | Studs. `0` for no limit. |
+| `Thickness` | `1` | Line thickness. |
+| `TextSize` | `14` | |
+| `Font` | `2` | Drawing font: `0` UI, `1` System, `2` Plex, `3` Monospace. |
+| `Outline` | `true` | Dark outline around text. |
+| `BoxRatio` | `1.8` | Box height compared with its width. |
+| `CornerLength` | `0.25` | Corner arm length, as a share of the box. |
+| `UseDisplayName` | `true` | Shows display names instead of usernames. |
+| `DistanceFormat` | `'%dm'` | How the distance reads. The number is in studs. |
+
+### Colours
+
+A target's colour is the first of these that applies:
+
+1. `ColourFunction`, if it returns a `Color3`
+2. The `Colour` given to `ESP:Add`
+3. The player's team colour, when `TeamColours` is on
+4. `TeamColour` for teammates
+5. `Colour`
+
+`ColourFunction` is where game-specific rules go. It receives the `Player` (or the model, for targets you added). Return `nil` to fall through to the rules below it.
+
+```lua
+ESP:Set('ColourFunction', function(Target)
+	if Target:IsA('Player') and Target:GetAttribute('Role') == 'Boss' then
+		return Color3.fromRGB(248, 113, 113)
+	end
+end)
+```
+
+### Methods
+
+| Method | Description |
+|---|---|
+| `ESP:Set(Option, Value)` | Changes any option above. |
+| `ESP:Add(Target, Info?)` | Adds a player or any model (an NPC, a vehicle). `Info` can have `Name` and `Colour`. Models are removed when they're destroyed. |
+| `ESP:Remove(Target)` | Stops drawing a target. |
+| `ESP:Destroy()` | Removes every drawing and disconnects everything. |
+
+```lua
+ESP:Add(workspace.Boss, { Name = 'Boss', Colour = Color3.fromRGB(251, 191, 36) })
+```
+
+Targets are hidden while they're dead, off screen or beyond `MaxDistance`. `UI.Drawing` is the Drawing library the ESP uses; set it before `UI:CreateESP` to use a different one.
+
+---
+
 ## Configuration
 
 All tunable values live in the `Config` table at the top of the module. You can edit them there or through `UI.Config` before calling `UI:Create`:
@@ -788,6 +888,7 @@ local Window = UI:Create({ Name = 'My Game' })
 | `Console` | | `OpenOnRun`, `MaxEntries` |
 | `MobileButton` | | `Enabled`, `Show` (`'Auto'` or `'Always'`), size and drag settings |
 | `ESPPreview` | | Panel size, camera and lighting |
+| `ESP` | | Defaults for `UI:CreateESP`. See [ESP](#esp). |
 | `Stats` | | `Enabled`, `Position`, `UpdateRate`, `GoodPing`, `OkPing`, `Region` |
 | `PlayerList` | | `ShowSelf`, `Spectate`, `SelfTag`, `EmptyText` |
 | `Settings` | | `Enabled`, `Folder`, default theme, scale, transparency and background values |
