@@ -11,7 +11,6 @@ local TextService = game:GetService('TextService')
 local TweenService = game:GetService('TweenService')
 local UserInputService = game:GetService('UserInputService')
 
-local Icons = require(script:WaitForChild('Icons'))
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -44,6 +43,9 @@ local Theme = {
 
 local Config = {
 	Enabled = true,
+
+	-- Downloaded when there's no Icons module inside this one (loadstring installs)
+	IconsUrl = 'https://raw.githubusercontent.com/imbd-uk/Graphite/main/icons',
 
 	TweenTime = 0.18,
 	SliderTweenTime = 0.12,
@@ -221,6 +223,29 @@ local Config = {
 		DustDepthAlpha = 0.25
 	}
 }
+
+-- A local Icons module wins; a loadstring copy has no children, so it downloads the list.
+-- The last check waits, in case a required copy's Icons module hasn't replicated yet
+local function LoadIcons(): ({ [string]: number }, boolean)
+	local Here = typeof(script) == 'Instance' and script or nil
+	local Child = Here and Here:FindFirstChild('Icons')
+	if Child then return require(Child), true end
+
+	local Ok, List = pcall(function()
+		return loadstring(game:HttpGet(Config.IconsUrl))()
+	end)
+
+	if Ok and type(List) == 'table' then return List, true end
+
+	Child = Here and Here:WaitForChild('Icons', 5)
+	if Child then return require(Child), true end
+
+	warn('[Graphite] Could not load the icon list, icons will be blank')
+
+	return {}, false
+end
+
+local Icons, IconsLoaded = LoadIcons()
 
 local TweenDefault = TweenInfo.new(Config.TweenTime, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 local TextRatioCache = {}
@@ -621,7 +646,11 @@ local function IconImage(Icon: any): string
 	local Id = Icons[Icon:gsub('^lucide%-', '')]
 
 	if not Id then
-		warn(('[Graphite] Unknown icon "%s", see lucide.dev for names'):format(Icon))
+		-- Without a list every name is unknown, and LoadIcons has already warned once
+		if IconsLoaded then
+			warn(('[Graphite] Unknown icon "%s", see lucide.dev for names'):format(Icon))
+		end
+
 		return ''
 	end
 
