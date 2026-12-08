@@ -126,7 +126,9 @@ local Config = {
 
 		FieldOfView = 30,
 		Fill = 0.67, -- how much of the view the character's height takes up
-		Health = 0.75, -- the health shown on the preview bar
+		Rig = 'Auto', -- Auto (your own rig type), R6 or R15
+		RigColour = Color3.fromRGB(163, 162, 165),
+		RigAngle = 25, -- degrees the rig is turned, so its sides catch the light
 
 		Ambient = Color3.fromRGB(170, 170, 180),
 		LightColour = Color3.fromRGB(255, 255, 255),
@@ -160,7 +162,21 @@ local Config = {
 		BoxRatio = 1.8, -- box height compared with its width
 		CornerLength = 0.25, -- corner arms, as a share of the box's width and height
 		UseDisplayName = true,
-		DistanceFormat = '%dm' -- the number is studs
+		DistanceFormat = '%dm', -- the number is studs
+
+		GuiFallback = true, -- without Drawing, draw with frames in a gui instead
+		FlagPrefix = 'ESP' -- controls save as ESP.Boxes and so on; '' to not save them
+	},
+
+	-- The settings ESP:AddControls builds; ranges are { Min, Max, Step }
+	ESPControls = {
+		MainSection = 'ESP',
+		StyleSection = 'ESP Settings',
+		Preview = true, -- adds a preview row under the toggles
+		MaxDistance = { 0, 5000, 50 },
+		Thickness = { 1, 4, 1 },
+		TextSize = { 10, 24, 1 },
+		GuiDisplayOrder = 40 -- the fallback gui sits under Graphite's own
 	},
 
 	Stats = {
@@ -8562,19 +8578,314 @@ function Window:ResetMobileButton()
 end
 
 
--- ESP preview (a button row that opens a panel showing your avatar with the ESP drawn on it)
+-- Gui drawing (a stand-in for the Drawing library built from frames; the ESP preview draws with it, and the ESP falls back to it)
+
+-- Drawing font numbers to Roblox fonts
+local GuiFonts = {
+	[0] = Enum.Font.BuilderSans,
+	[1] = Enum.Font.Arial,
+	[2] = Enum.Font.SourceSans,
+	[3] = Enum.Font.RobotoMono
+}
+
+local GuiDefaults = {
+	Line = { Visible = false, Color = Color3.new(1, 1, 1), Thickness = 1, Transparency = 1, From = Vector2.zero, To = Vector2.zero, ZIndex = 1 },
+	Square = { Visible = false, Color = Color3.new(1, 1, 1), Thickness = 1, Transparency = 1, Filled = false, Position = Vector2.zero, Size = Vector2.zero, ZIndex = 1 },
+	Text = { Visible = false, Color = Color3.new(1, 1, 1), Transparency = 1, Text = '', Size = 14, Font = 2, Center = false, Outline = false, OutlineColor = Color3.new(0, 0, 0), Position = Vector2.zero, ZIndex = 1 }
+}
+
+
+local function Static(Object: Instance): Instance
+	Object:SetAttribute('Static', true)
+	return Object
+end
+
+
+local function GuiFont(Font: any): Enum.Font
+	if typeof(Font) == 'EnumItem' then return Font end
+	return GuiFonts[Font] or GuiFonts[2]
+end
+
+
+local function GuiTextBounds(Props: { [string]: any }): Vector2
+	if Props.Text == '' then return Vector2.zero end
+	return TextService:GetTextSize(Props.Text, Props.Size, GuiFont(Props.Font), Vector2.new(10000, 10000))
+end
+
+
+local GuiKinds = {
+	Line = {
+		Create = function(Parent: Instance): GuiObject
+			return Static(Create('Frame', {
+				Name = 'Line',
+				AnchorPoint = Vector2.new(0.5, 0.5),
+				BorderSizePixel = 0,
+				Visible = false,
+				Parent = Parent
+			})) :: GuiObject
+		end,
+
+		Render = function(Frame: any, Props: { [string]: any })
+			local From, To = Props.From, Props.To
+			local Delta = To - From
+
+			Frame.Position = UDim2.fromOffset((From.X + To.X) / 2, (From.Y + To.Y) / 2)
+			Frame.Size = UDim2.fromOffset(Delta.Magnitude, Props.Thickness)
+			Frame.Rotation = math.deg(math.atan2(Delta.Y, Delta.X))
+			Frame.BackgroundColor3 = Props.Color
+			Frame.BackgroundTransparency = 1 - Props.Transparency
+			Frame.ZIndex = Props.ZIndex
+		end
+	},
+
+	Square = {
+		Create = function(Parent: Instance): GuiObject
+			local Frame = Static(Create('Frame', {
+				Name = 'Square',
+				BorderSizePixel = 0,
+				BackgroundTransparency = 1,
+				Visible = false,
+				Parent = Parent
+			}))
+
+			local Stroke: any = Static(Create('UIStroke', {
+				ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+				Parent = Frame
+			}))
+
+			-- Centred on the edge like Drawing's squares, where Roblox has the property
+			pcall(function()
+				Stroke.BorderStrokePosition = Enum.BorderStrokePosition.Center
+			end)
+
+			return Frame :: GuiObject
+		end,
+
+		Render = function(Frame: any, Props: { [string]: any })
+			local Stroke = Frame:FindFirstChildOfClass('UIStroke')
+
+			Frame.Position = UDim2.fromOffset(Props.Position.X, Props.Position.Y)
+			Frame.Size = UDim2.fromOffset(Props.Size.X, Props.Size.Y)
+			Frame.BackgroundColor3 = Props.Color
+			Frame.BackgroundTransparency = Props.Filled and 1 - Props.Transparency or 1
+			Frame.ZIndex = Props.ZIndex
+
+			Stroke.Enabled = not Props.Filled
+			Stroke.Color = Props.Color
+			Stroke.Thickness = Props.Thickness
+			Stroke.Transparency = 1 - Props.Transparency
+		end
+	},
+
+	Text = {
+		Create = function(Parent: Instance): GuiObject
+			local Text = Static(Create('TextLabel', {
+				Name = 'Text',
+				BackgroundTransparency = 1,
+				TextXAlignment = Enum.TextXAlignment.Left,
+				TextYAlignment = Enum.TextYAlignment.Top,
+				Visible = false,
+				Parent = Parent
+			}))
+
+			Static(Create('UIStroke', {
+				ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual,
+				Parent = Text
+			}))
+
+			return Text :: GuiObject
+		end,
+
+		Render = function(Text: any, Props: { [string]: any })
+			local Bounds = GuiTextBounds(Props)
+			local Stroke = Text:FindFirstChildOfClass('UIStroke')
+
+			-- Centred text is centred on its position, like the Drawing library
+			Text.AnchorPoint = Vector2.new(Props.Center and 0.5 or 0, 0)
+			Text.Position = UDim2.fromOffset(Props.Position.X, Props.Position.Y)
+			Text.Size = UDim2.fromOffset(Bounds.X, Bounds.Y)
+			Text.Text = Props.Text
+			Text.TextSize = Props.Size
+			Text.Font = GuiFont(Props.Font)
+			Text.TextColor3 = Props.Color
+			Text.TextTransparency = 1 - Props.Transparency
+			Text.ZIndex = Props.ZIndex
+
+			Stroke.Enabled = Props.Outline
+			Stroke.Color = Props.OutlineColor
+		end
+	}
+}
+
+
+-- A Drawing-compatible library that draws into Parent; changes are applied in one go by Flush
+function UI:GuiDrawing(Parent: Instance)
+	local Library = {}
+	local Dirty = {}
+
+
+	function Library.new(Kind: string)
+		local Builder = GuiKinds[Kind]
+		assert(Builder, ('[Graphite] GuiDrawing has no "%s"'):format(tostring(Kind)))
+
+		local Props = table.clone(GuiDefaults[Kind])
+		local Object = Builder.Create(Parent)
+		local Proxy
+
+		Proxy = setmetatable({}, {
+			__index = function(_, Key: string)
+				if Key == 'Remove' or Key == 'Destroy' then
+					return function()
+						Dirty[Proxy] = nil
+						Object:Destroy()
+					end
+				elseif Key == 'TextBounds' then
+					return GuiTextBounds(Props)
+				end
+
+				return Props[Key]
+			end,
+
+			__newindex = function(_, Key: string, Value: any)
+				if Props[Key] == Value then return end
+				Props[Key] = Value
+
+				-- Visibility is immediate so hiding never waits for a flush
+				if Key == 'Visible' then
+					Object.Visible = Value
+				end
+
+				if Props.Visible then
+					Dirty[Proxy] = { Builder.Render, Object, Props }
+				end
+			end
+		})
+
+		return Proxy
+	end
+
+
+	function Library.Flush()
+		for Proxy, Job in Dirty do
+			Dirty[Proxy] = nil
+			Job[1](Job[2], Job[3])
+		end
+	end
+
+
+	return Library
+end
+
+
+-- Grey blocky rigs for the ESP preview; sizes and positions are relative to the root part
+
+local PreviewRigs = {
+	R6 = {
+		{ 'Head', Vector3.new(1.2, 1.2, 1.2), Vector3.new(0, 1.6, 0) },
+		{ 'Torso', Vector3.new(2, 2, 1), Vector3.new(0, 0, 0) },
+		{ 'Left Arm', Vector3.new(1, 2, 1), Vector3.new(-1.5, 0, 0) },
+		{ 'Right Arm', Vector3.new(1, 2, 1), Vector3.new(1.5, 0, 0) },
+		{ 'Left Leg', Vector3.new(1, 2, 1), Vector3.new(-0.5, -2, 0) },
+		{ 'Right Leg', Vector3.new(1, 2, 1), Vector3.new(0.5, -2, 0) }
+	},
+
+	R15 = {
+		{ 'Head', Vector3.new(1.2, 1.2, 1.2), Vector3.new(0, 1.6, 0) },
+		{ 'UpperTorso', Vector3.new(2, 1.6, 1), Vector3.new(0, 0.2, 0) },
+		{ 'LowerTorso', Vector3.new(2, 0.4, 1), Vector3.new(0, -0.8, 0) },
+		{ 'LeftUpperArm', Vector3.new(1, 0.8, 1), Vector3.new(-1.5, 0.6, 0) },
+		{ 'LeftLowerArm', Vector3.new(1, 0.8, 1), Vector3.new(-1.5, -0.2, 0) },
+		{ 'LeftHand', Vector3.new(1, 0.4, 1), Vector3.new(-1.5, -0.8, 0) },
+		{ 'RightUpperArm', Vector3.new(1, 0.8, 1), Vector3.new(1.5, 0.6, 0) },
+		{ 'RightLowerArm', Vector3.new(1, 0.8, 1), Vector3.new(1.5, -0.2, 0) },
+		{ 'RightHand', Vector3.new(1, 0.4, 1), Vector3.new(1.5, -0.8, 0) },
+		{ 'LeftUpperLeg', Vector3.new(1, 0.8, 1), Vector3.new(-0.5, -1.4, 0) },
+		{ 'LeftLowerLeg', Vector3.new(1, 0.8, 1), Vector3.new(-0.5, -2.2, 0) },
+		{ 'LeftFoot', Vector3.new(1, 0.4, 1), Vector3.new(-0.5, -2.8, 0) },
+		{ 'RightUpperLeg', Vector3.new(1, 0.8, 1), Vector3.new(0.5, -1.4, 0) },
+		{ 'RightLowerLeg', Vector3.new(1, 0.8, 1), Vector3.new(0.5, -2.2, 0) },
+		{ 'RightFoot', Vector3.new(1, 0.4, 1), Vector3.new(0.5, -2.8, 0) }
+	}
+}
+
+
+local function BuildRig(Kind: string): Model
+	local Preview = Config.ESPPreview
+	local Model = Instance.new('Model')
+	Model.Name = LocalPlayer and LocalPlayer.Name or 'Player'
+
+	local Root = Create('Part', {
+		Name = 'HumanoidRootPart',
+		Size = Vector3.new(2, 2, 1),
+		Transparency = 1,
+		Anchored = true,
+		CanCollide = false,
+		Parent = Model
+	})
+
+	for _, Spec in PreviewRigs[Kind] do
+		Create('Part', {
+			Name = Spec[1],
+			Size = Spec[2],
+			CFrame = CFrame.new(Spec[3]),
+			Color = Preview.RigColour,
+			Material = Enum.Material.SmoothPlastic,
+			TopSurface = Enum.SurfaceType.Smooth,
+			BottomSurface = Enum.SurfaceType.Smooth,
+			Anchored = true,
+			CanCollide = false,
+			Parent = Model
+		})
+	end
+
+	local Humanoid = Instance.new('Humanoid')
+	Humanoid.RigType = Kind == 'R6' and Enum.HumanoidRigType.R6 or Enum.HumanoidRigType.R15
+	Humanoid.HipHeight = Kind == 'R6' and 0 or 2
+	Humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+	Humanoid.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+	Humanoid.Parent = Model
+
+	Model.PrimaryPart = Root
+
+	return Model
+end
+
+
+-- Your own rig type, for the Auto preview rig
+local function LocalRig(): string
+	local Character = LocalPlayer and LocalPlayer.Character
+	local Humanoid = Character and Character:FindFirstChildOfClass('Humanoid')
+
+	if Humanoid and Humanoid.RigType == Enum.HumanoidRigType.R6 then
+		return 'R6'
+	end
+
+	return 'R15'
+end
+
+
+-- ESP preview (a button row that opens a panel showing a grey avatar with the ESP drawn on it)
+
+local ESP = {}
+ESP.__index = ESP
 
 local ESPPreviewElement = ElementClass()
 
+-- Option names from the older preview, so existing scripts keep working
+local PreviewAliases = {
+	Box = 'Boxes',
+	PlayerName = 'Names',
+	BoxColour = 'Colour',
+	NameColour = 'TextColour'
+}
 
+
+-- Pass ESP to show a real ESP's settings live; without one the preview keeps its own
 function Section:ESPPreview(Options: { [string]: any }?)
 	local Info = UI:Validate({
 		Name = 'ESP Preview',
 		Description = '',
-		Box = true,
-		PlayerName = true,
-		Distance = true,
-		Health = true
+		Rig = Config.ESPPreview.Rig
 	}, Options)
 
 	local Object = NewElement(self, ESPPreviewElement, Info, {
@@ -8583,21 +8894,22 @@ function Section:ESPPreview(Options: { [string]: any }?)
 		DescriptionWidth = 0.8
 	})
 
-	-- BoxColour and NameColour stay nil to follow the theme
-	Object.Settings = {
-		Box = Info.Box,
-		PlayerName = Info.PlayerName,
-		Distance = Info.Distance,
-		Health = Info.Health,
-		BoxColour = Info.BoxColour,
-		NameColour = Info.NameColour
-	}
+	Object.ESP = Info.ESP
+	Object.Settings = Info.ESP and Info.ESP.Settings or table.clone(Config.ESP)
+	Object.Rig = Info.Rig
+
+	-- Older options (Box, PlayerName, ...) still apply when there's no ESP
+	if not Info.ESP then
+		for Old, New in PreviewAliases do
+			if Info[Old] ~= nil then
+				Object.Settings[New] = Info[Old]
+			end
+		end
+	end
 
 	Object.Open = false
 	Object.Moved = false
 	Object.Model = nil
-	Object.Bounds = { 0.11, 0.17, 0.89, 0.84 }
-	Object.CameraDistance = 0
 
 	Object:AddArrow()
 
@@ -8630,12 +8942,12 @@ function ESPPreviewElement:BuildPanel()
 		Stroke(0.92)
 	})
 
-	local Scale = Create('UIScale', {
+	self.Scale = Create('UIScale', {
 		Scale = Owner.Settings.Scale / 100,
 		Parent = self.Panel
 	})
 
-	table.insert(Owner.Scales, Scale)
+	table.insert(Owner.Scales, self.Scale)
 
 	local Top = PanelTop(self.Panel, 0.08)
 
@@ -8687,67 +8999,19 @@ function ESPPreviewElement:BuildPanel()
 		Name = 'Overlay',
 		Size = UDim2.fromScale(1, 1),
 		BackgroundTransparency = 1,
+		ClipsDescendants = true,
 		ZIndex = 2,
 		Parent = self.Viewport
 	})
 
-	self.Box = Create('Frame', {
-		Name = 'Box',
-		BackgroundTransparency = 1,
-		ZIndex = 2,
-		Parent = Overlay
-	})
-
-	self.BoxStroke = Stroke(0, Theme.Text)
-	self.BoxStroke.Parent = self.Box
-
-	-- Dark outline so the box reads on any background
-	Create('Frame', {
-		Name = 'Shadow',
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0.5, 0.5),
-		Size = UDim2.new(1, 2, 1, 2),
-		BackgroundTransparency = 1,
-		Parent = self.Box
-	}, { Stroke(0.5, Preview.ShadowColour) })
-
-	self.NameLabel = Label({
-		Name = 'Name',
-		FontFace = GetFont(Enum.FontWeight.SemiBold),
-		TextXAlignment = Enum.TextXAlignment.Center,
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Size = UDim2.fromScale(0.8, 0.045),
-		ZIndex = 3,
-		Parent = Overlay
-	})
-
-	self.DistanceLabel = Label({
-		Name = 'Distance',
-		TextColor3 = Theme.TextMuted,
-		FontFace = GetFont(nil, Theme.Mono),
-		TextXAlignment = Enum.TextXAlignment.Center,
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Size = UDim2.fromScale(0.8, 0.04),
-		ZIndex = 3,
-		Parent = Overlay
-	})
-
-	self.HealthBar = Create('Frame', {
-		Name = 'Health',
-		AnchorPoint = Vector2.new(1, 0),
-		BackgroundColor3 = Theme.SurfaceHover,
-		BorderSizePixel = 0,
-		ZIndex = 2,
-		Parent = Overlay
-	}, { Stroke(0.5, Preview.ShadowColour) })
-
-	self.HealthFill = Create('Frame', {
-		Name = 'Fill',
-		AnchorPoint = Vector2.new(0, 1),
-		Position = UDim2.fromScale(0, 1),
-		BorderSizePixel = 0,
-		ZIndex = 3,
-		Parent = self.HealthBar
+	-- The same ESP code as in game, drawn into the overlay with the preview's camera
+	self.Drawer = ESP.new(self.Settings, {
+		Drawing = UI:GuiDrawing(Overlay),
+		Camera = self.Camera,
+		Manual = true,
+		Project = function(Camera: Camera, Point: Vector3): (Vector3, boolean)
+			return self:Project(Camera, Point)
+		end
 	})
 
 	Owner:Hover(Close, Close, { BackgroundTransparency = 1 }, { BackgroundTransparency = 0 })
@@ -8756,10 +9020,16 @@ function ESPPreviewElement:BuildPanel()
 		self:SetOpen(false)
 	end)
 
-	-- The overlay box follows the viewport's shape
 	self:Connect(self.Viewport:GetPropertyChangedSignal('AbsoluteSize'), function()
 		if self.Open then
 			self:Fit()
+		end
+	end)
+
+	-- Redrawn every frame while open, so setting changes show straight away
+	self:Connect(RunService.RenderStepped, function()
+		if self.Open then
+			self:Render()
 		end
 	end)
 
@@ -8767,53 +9037,57 @@ function ESPPreviewElement:BuildPanel()
 	Owner:DragHandle(Top, self.Panel, self, function()
 		self.Moved = true
 	end)
-
-	self:Render()
-	self:LayoutOverlay()
 end
 
 
--- Copies your character into the viewport; scripts are stripped so nothing runs inside the UI
+-- Projects into the overlay's own pixels; the panel's UIScale is undone because the overlay is scaled too
+function ESPPreviewElement:Project(Camera: Camera, Point: Vector3): (Vector3, boolean)
+	local Size = self.Viewport.AbsoluteSize / self.Scale.Scale
+	local Half = math.tan(math.rad(Camera.FieldOfView) / 2)
+	local Local = Camera.CFrame:PointToObjectSpace(Point)
+	local Depth = -Local.Z
+
+	if Depth <= 0.01 then
+		return Vector3.new(0, 0, Depth), false
+	end
+
+	local X = (0.5 + Local.X / Depth / (2 * Half * Size.X / Size.Y)) * Size.X
+	local Y = (0.5 - Local.Y / Depth / (2 * Half)) * Size.Y
+
+	return Vector3.new(X, Y, Depth), X >= 0 and X <= Size.X and Y >= 0 and Y <= Size.Y
+end
+
+
+function ESPPreviewElement:RigKind(): string
+	if self.Rig == 'R6' or self.Rig == 'R15' then
+		return self.Rig
+	end
+
+	return LocalRig()
+end
+
+
 function ESPPreviewElement:LoadModel()
 	self:ClearModel()
 
-	local Character = LocalPlayer.Character
-	if not Character then return end
+	self.Model = BuildRig(self:RigKind())
+	self.Model:PivotTo(CFrame.Angles(0, math.rad(Config.ESPPreview.RigAngle), 0))
+	self.Model.Parent = self.World
 
-	local Archivable = Character.Archivable
-	Character.Archivable = true
-
-	local Ok, Clone = pcall(Character.Clone, Character)
-	Character.Archivable = Archivable
-
-	if not Ok or not Clone then return end
-
-	for _, Object in Clone:GetDescendants() do
-		if Object:IsA('BaseScript') or Object:IsA('Sound') or Object:IsA('ForceField') then
-			Object:Destroy()
-		elseif Object:IsA('BasePart') then
-			Object.Anchored = true
-			Object.CanCollide = false
-		elseif Object:IsA('Humanoid') then
-			Object.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
-		end
-	end
-
-	Clone:PivotTo(CFrame.new())
-	Clone.Parent = self.World
-	self.Model = Clone
+	self.Drawer:Add(self.Model)
 end
 
 
 function ESPPreviewElement:ClearModel()
-	if self.Model then
-		self.Model:Destroy()
-		self.Model = nil
-	end
+	if not self.Model then return end
+
+	self.Drawer:Remove(self.Model)
+	self.Model:Destroy()
+	self.Model = nil
 end
 
 
--- Frames the camera on the model, then projects its bounds to place the box
+-- Frames the camera on the model; rigs face -Z, so the camera sits in front of them and sees the turn
 function ESPPreviewElement:Fit()
 	local Size = self.Viewport.AbsoluteSize
 	if not self.Model or Size.X <= 0 or Size.Y <= 0 then return end
@@ -8823,96 +9097,51 @@ function ESPPreviewElement:Fit()
 	local Half = math.tan(math.rad(Preview.FieldOfView) / 2)
 	local Distance = Extents.Y / 2 / Half / Preview.Fill + Extents.Z / 2
 
-	-- Characters face -Z after the pivot, so the camera sits in front of them
-	local Eye = Centre.Position + Centre.LookVector * Distance
+	local Eye = Centre.Position - Vector3.zAxis * Distance
 	self.Camera.CFrame = CFrame.lookAt(Eye, Centre.Position)
-	self.CameraDistance = Distance
 
-	local Ratio = Size.X / Size.Y
-	local Left, Top, Right, Bottom = 1, 1, 0, 0
-
-	for X = -1, 1, 2 do
-		for Y = -1, 1, 2 do
-			for Z = -1, 1, 2 do
-				local Corner = Centre:PointToWorldSpace(Extents / 2 * Vector3.new(X, Y, Z))
-				local Point = self.Camera.CFrame:PointToObjectSpace(Corner)
-				local Depth = math.max(-Point.Z, 0.01)
-
-				local ScreenX = 0.5 + Point.X / Depth / (2 * Half * Ratio)
-				local ScreenY = 0.5 - Point.Y / Depth / (2 * Half)
-
-				Left, Right = math.min(Left, ScreenX), math.max(Right, ScreenX)
-				Top, Bottom = math.min(Top, ScreenY), math.max(Bottom, ScreenY)
-			end
-		end
-	end
-
-	self.Bounds = {
-		math.clamp(Left, 0.04, 0.96),
-		math.clamp(Top, 0.08, 0.92),
-		math.clamp(Right, 0.04, 0.96),
-		math.clamp(Bottom, 0.08, 0.92)
-	}
-
-	self:LayoutOverlay()
 	self:Render()
-end
-
-
-function ESPPreviewElement:LayoutOverlay()
-	local Left, Top, Right, Bottom = table.unpack(self.Bounds)
-	local Middle = (Left + Right) / 2
-
-	self.Box.Position = UDim2.fromScale(Left, Top)
-	self.Box.Size = UDim2.fromScale(Right - Left, Bottom - Top)
-
-	self.NameLabel.Position = UDim2.fromScale(Middle, Top - 0.035)
-	self.DistanceLabel.Position = UDim2.fromScale(Middle, Bottom + 0.035)
-
-	self.HealthBar.Position = UDim2.new(Left, -5, Top, 0)
-	self.HealthBar.Size = UDim2.new(0, 3, Bottom - Top, 0)
-end
-
-
--- A custom colour is marked Static so theme changes leave it alone
-local function UserColour(Object: Instance, Property: string, Colour: Color3?, Fallback: Color3)
-	local Target: any = Object
-	Target[Property] = Colour or Fallback
-	Object:SetAttribute('Static', if Colour then true else nil)
 end
 
 
 function ESPPreviewElement:Render()
-	local Settings = self.Settings
-	local Health = Config.ESPPreview.Health
+	if not self.Model then return end
 
-	self.Box.Visible = Settings.Box
-	UserColour(self.BoxStroke, 'Color', Settings.BoxColour, Theme.Text)
+	-- The name follows the same display-name setting as in game
+	local Entry = self.Drawer.Targets[self.Model]
 
-	self.NameLabel.Visible = Settings.PlayerName
-	self.NameLabel.Text = LocalPlayer.DisplayName
-	UserColour(self.NameLabel, 'TextColor3', Settings.NameColour, Theme.Text)
+	if Entry and LocalPlayer then
+		Entry.Name = self.Settings.UseDisplayName and LocalPlayer.DisplayName or LocalPlayer.Name
+	end
 
-	self.DistanceLabel.Visible = Settings.Distance
-	self.DistanceLabel.Text = ('%dm'):format(math.round(self.CameraDistance))
+	self.Drawer:Update()
+end
 
-	self.HealthBar.Visible = Settings.Health
-	self.HealthFill.Size = UDim2.fromScale(1, Health)
 
-	if Health > 0.5 then
-		self.HealthFill.BackgroundColor3 = Theme.Success
-	elseif Health > 0.25 then
-		self.HealthFill.BackgroundColor3 = Theme.Warning
+-- Any ESP option; with an ESP attached this changes the real ESP too
+function ESPPreviewElement:Set(Option: string, Value: any)
+	Option = PreviewAliases[Option] or Option
+
+	if self.ESP then
+		self.ESP:Set(Option, Value)
 	else
-		self.HealthFill.BackgroundColor3 = Theme.Error
+		self.Settings[Option] = Value
+	end
+
+	if self.Open then
+		self:Render()
 	end
 end
 
 
--- Box, PlayerName, Distance, Health (booleans), BoxColour, NameColour (Color3, or nil for the theme)
-function ESPPreviewElement:Set(Option: string, Value: any)
-	self.Settings[Option] = Value
-	self:Render()
+-- 'Auto' (your own rig type), 'R6' or 'R15'
+function ESPPreviewElement:SetRig(Rig: string)
+	self.Rig = Rig
+
+	if self.Open then
+		self:LoadModel()
+		self:Fit()
+	end
 end
 
 
@@ -8951,12 +9180,16 @@ function ESPPreviewElement:SetOpen(State: boolean)
 	self:LoadModel()
 	self:Place()
 	self:Fit()
-	self:Render()
 end
 
 
 function ESPPreviewElement:Destroy()
 	self:ClearModel()
+
+	if self.Drawer then
+		self.Drawer:Destroy()
+		self.Drawer = nil
+	end
 
 	if self.Panel then
 		self.Panel:Destroy()
@@ -8968,9 +9201,6 @@ end
 
 
 -- ESP (drawn with the executor's Drawing library, so it sits over the game rather than inside the UI)
-
-local ESP = {}
-ESP.__index = ESP
 
 -- Read when an ESP is created; set it first to use another library (or a stand-in for testing)
 UI.Drawing = Drawing
@@ -9030,6 +9260,9 @@ local R6Bones = {
 
 local MaxBones = math.max(#R15Bones, #R6Bones)
 
+-- Drawing font numbers, as the font dropdown names them
+local ESPFonts = { 'UI', 'System', 'Plex', 'Monospace' }
+
 
 -- Centre of the body, and how far the box reaches above and below it
 local function BodyBounds(Model: Model, Humanoid: Humanoid?): (Vector3?, number, number)
@@ -9065,17 +9298,37 @@ local function SetLine(Line: any, From: Vector2, To: Vector2, Colour: Color3)
 end
 
 
+-- Parent (a tab or a section) adds the ESP's settings to the UI
 function UI:CreateESP(Options: { [string]: any }?)
-	return ESP.new(UI:Validate(table.clone(Config.ESP), Options))
+	local Settings = UI:Validate(table.clone(Config.ESP), Options)
+	local Parent = Settings.Parent
+	Settings.Parent = nil
+
+	local Object = ESP.new(Settings)
+
+	if Parent then
+		Object:AddControls(Parent)
+	end
+
+	return Object
 end
 
 
-function ESP.new(Settings: { [string]: any })
+-- Options (internal): Drawing, Camera and Project replace the defaults; Manual skips players and the render loop
+function ESP.new(Settings: { [string]: any }, Options: { [string]: any }?)
+	local Extra = Options or {}
+
 	local self = setmetatable({
 		Settings = Settings,
-		Drawing = UI.Drawing,
+		Drawing = Extra.Drawing or UI.Drawing,
+		Camera = Extra.Camera,
+		Project = Extra.Project,
+		Manual = Extra.Manual == true,
 		Targets = {},
 		Points = {}, -- this frame's projected skeleton points, reused
+		Style = nil,
+		Gui = nil,
+		Controls = nil,
 		Destroyed = false,
 
 		Connections = {}
@@ -9088,10 +9341,16 @@ end
 
 
 function ESP:Init()
+	if not self.Drawing and self.Settings.GuiFallback then
+		self:UseGui()
+	end
+
 	if not self.Drawing then
 		warn('[Graphite] ESP needs the Drawing library, which this client does not have')
 		return
 	end
+
+	if self.Manual then return end
 
 	if self.Settings.Players then
 		for _, Player in Players:GetPlayers() do
@@ -9113,6 +9372,36 @@ function ESP:Init()
 		if not self.Settings.Enabled then return end
 		self:Update()
 	end))
+end
+
+
+-- Without Drawing, draws with frames in a gui of its own instead
+function ESP:UseGui()
+	if not LocalPlayer then return end
+
+	local PlayerGui = LocalPlayer:FindFirstChildOfClass('PlayerGui')
+	if not PlayerGui then return end
+
+	self.Gui = Create('ScreenGui', {
+		Name = 'GraphiteESP',
+		ResetOnSpawn = false,
+		IgnoreGuiInset = true,
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		DisplayOrder = Config.ESPControls.GuiDisplayOrder,
+		Parent = PlayerGui
+	})
+
+	self.Drawing = UI:GuiDrawing(self.Gui)
+end
+
+
+-- Screen position and whether it's on screen; the preview swaps this for its own camera
+function ESP:ToScreen(Camera: Camera, Point: Vector3): (Vector3, boolean)
+	if self.Project then
+		return self.Project(Camera, Point)
+	end
+
+	return Camera:WorldToViewportPoint(Point)
 end
 
 
@@ -9201,14 +9490,26 @@ function ESP:Set(Option: string, Value: any)
 		for _, Entry in self.Targets do
 			self:Hide(Entry)
 		end
-	elseif Option == 'Thickness' or Option == 'TextSize' or Option == 'Font' or Option == 'Outline' then
-		self:Restyle()
+
+		self:Flush()
+	end
+
+	-- Keeps a control showing the same value when this is called from a script
+	local Control = self.Controls and self.Controls[Option]
+
+	if Control and Control.Set and Option ~= 'Font' and Control.Value ~= Value then
+		pcall(Control.Set, Control, Value, true)
 	end
 end
 
 
+-- Line and text styles are applied when they change, so every ESP sharing these settings picks them up
 function ESP:Restyle()
 	local Settings = self.Settings
+	local Style = ('%s|%s|%s|%s'):format(Settings.Thickness, Settings.TextSize, Settings.Font, tostring(Settings.Outline))
+
+	if Style == self.Style then return end
+	self.Style = Style
 
 	for _, Entry in self.Targets do
 		Entry.Box.Thickness = Settings.Thickness
@@ -9248,6 +9549,16 @@ function ESP:Hide(Entry: any)
 end
 
 
+-- Gui drawing applies its changes in one go
+function ESP:Flush()
+	local Flush = self.Drawing and rawget(self.Drawing, 'Flush')
+
+	if Flush then
+		Flush()
+	end
+end
+
+
 -- ColourFunction first, then the entry's own colour, team colours and the teammate colour
 function ESP:ColourFor(Entry: any, Teammate: boolean): Color3
 	local Settings = self.Settings
@@ -9274,8 +9585,10 @@ end
 
 
 function ESP:Update()
-	local Camera = workspace.CurrentCamera
+	local Camera = self.Camera or workspace.CurrentCamera
 	if not Camera then return end
+
+	self:Restyle()
 
 	local Origin = Camera.CFrame.Position
 
@@ -9290,6 +9603,8 @@ function ESP:Update()
 			self:Hide(Entry)
 		end
 	end
+
+	self:Flush()
 end
 
 
@@ -9312,11 +9627,11 @@ function ESP:Draw(Entry: any, Camera: Camera, Origin: Vector3): boolean
 	local Distance = (Centre - Origin).Magnitude
 	if Settings.MaxDistance > 0 and Distance > Settings.MaxDistance then return false end
 
-	local Middle, OnScreen = Camera:WorldToViewportPoint(Centre)
+	local Middle, OnScreen = self:ToScreen(Camera, Centre)
 	if not OnScreen then return false end
 
-	local Top = Camera:WorldToViewportPoint(Centre + Vector3.yAxis * Up)
-	local Bottom = Camera:WorldToViewportPoint(Centre - Vector3.yAxis * Down)
+	local Top = self:ToScreen(Camera, Centre + Vector3.yAxis * Up)
+	local Bottom = self:ToScreen(Camera, Centre - Vector3.yAxis * Down)
 
 	local Height = math.abs(Bottom.Y - Top.Y)
 	local Width = Height / Settings.BoxRatio
@@ -9410,7 +9725,7 @@ function ESP:DrawSkeleton(Entry: any, Model: Model, Humanoid: Humanoid?, Camera:
 
 			if Part and Part:IsA('BasePart') then
 				local World = (Part.CFrame * CFrame.new(0, Part.Size.Y / 2 * Spec[2], 0)).Position
-				local Screen = Camera:WorldToViewportPoint(World)
+				local Screen = self:ToScreen(Camera, World)
 
 				if Screen.Z > 0 then
 					Points[Name] = Vector2.new(Screen.X, Screen.Y)
@@ -9434,6 +9749,120 @@ function ESP:DrawSkeleton(Entry: any, Model: Model, Humanoid: Humanoid?, Camera:
 end
 
 
+-- Builds the ESP's settings into a tab (as two sections) or into a section you made
+function ESP:AddControls(Parent: any)
+	local IsTab = getmetatable(Parent) == Tab
+	local IsSection = getmetatable(Parent) == Section
+
+	if not IsTab and not IsSection then
+		warn('[Graphite] ESP controls need a tab or a section')
+		return nil
+	end
+
+	local Settings = self.Settings
+	local Limits = Config.ESPControls
+	local Prefix = Settings.FlagPrefix
+
+	local Main = IsTab and Parent:CreateSection({ Name = Limits.MainSection }) or Parent
+	local Style = IsTab and Parent:CreateSection({ Name = Limits.StyleSection }) or Parent
+
+	local Controls = self.Controls or {}
+	self.Controls = Controls
+
+
+	-- Flags save the settings with configs; an empty prefix turns that off
+	local function Flag(Option: string): string?
+		if not Prefix or Prefix == '' then return nil end
+		return ('%s.%s'):format(Prefix, Option)
+	end
+
+
+	local function AddToggle(Owner: any, Option: string, Name: string, Description: string?)
+		Controls[Option] = Owner:Toggle({
+			Name = Name,
+			Description = Description or '',
+			Default = Settings[Option] == true,
+			Flag = Flag(Option),
+			Callback = function(Value: boolean)
+				self:Set(Option, Value)
+			end
+		})
+	end
+
+
+	local function AddColour(Owner: any, Option: string, Name: string)
+		Controls[Option] = Owner:ColorPicker({
+			Name = Name,
+			Default = Settings[Option],
+			Flag = Flag(Option),
+			Callback = function(Colour: Color3)
+				self:Set(Option, Colour)
+			end
+		})
+	end
+
+
+	local function AddSlider(Owner: any, Option: string, Name: string, Range: { number }, Suffix: string?, Description: string?)
+		Controls[Option] = Owner:Slider({
+			Name = Name,
+			Description = Description or '',
+			Min = Range[1],
+			Max = Range[2],
+			Increment = Range[3],
+			Default = math.clamp(Settings[Option], Range[1], Range[2]),
+			Suffix = Suffix or '',
+			Flag = Flag(Option),
+			Callback = function(Value: number)
+				self:Set(Option, Value)
+			end
+		})
+	end
+
+
+	AddToggle(Main, 'Enabled', 'Enabled')
+	AddToggle(Main, 'Boxes', 'Boxes')
+	AddToggle(Main, 'Corners', 'Corner Boxes')
+	AddToggle(Main, 'Skeleton', 'Skeleton')
+	AddToggle(Main, 'Names', 'Names')
+	AddToggle(Main, 'Distance', 'Distance')
+
+	if Limits.Preview then
+		Controls.Preview = Main:ESPPreview({
+			Name = 'Preview',
+			Description = 'See how the ESP looks',
+			ESP = self
+		})
+	end
+
+	AddToggle(Style, 'ShowTeam', 'Show Team', 'Draw players on your team')
+	AddToggle(Style, 'TeamColours', 'Team Colours', "Use each player's team colour")
+	AddColour(Style, 'Colour', 'Colour')
+	AddColour(Style, 'TeamColour', 'Teammate Colour')
+	AddSlider(Style, 'MaxDistance', 'Max Distance', Limits.MaxDistance, 'm', '0 for no limit')
+	AddSlider(Style, 'Thickness', 'Thickness', Limits.Thickness)
+	AddSlider(Style, 'TextSize', 'Text Size', Limits.TextSize)
+
+	Controls.Font = Style:Dropdown({
+		Name = 'Font',
+		Options = ESPFonts,
+		Default = ESPFonts[(Settings.Font or 2) + 1],
+		Flag = Flag('Font'),
+		Callback = function(Value: any)
+			local Index = table.find(ESPFonts, Value)
+
+			if Index then
+				self:Set('Font', Index - 1)
+			end
+		end
+	})
+
+	AddToggle(Style, 'Outline', 'Text Outline')
+	AddToggle(Style, 'UseDisplayName', 'Display Names', 'Show display names instead of usernames')
+
+	return Controls
+end
+
+
 function ESP:Destroy()
 	if self.Destroyed then return end
 	self.Destroyed = true
@@ -9442,6 +9871,11 @@ function ESP:Destroy()
 
 	for Target in self.Targets do
 		self:Remove(Target)
+	end
+
+	if self.Gui then
+		self.Gui:Destroy()
+		self.Gui = nil
 	end
 end
 
