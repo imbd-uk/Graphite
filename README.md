@@ -744,7 +744,7 @@ Window:SetStatsPosition('TopCentre')
 
 ## ESP
 
-Boxes, corner boxes, skeletons, names and distance, drawn with the executor's **Drawing** library so they sit over the game. On a client without `Drawing` it draws with frames in a gui of its own instead (`GuiFallback`).
+Boxes, corner boxes, skeletons, health bars, names and distance, drawn with the executor's **Drawing** library so they sit over the game. On a client without `Drawing` it draws with frames in a gui of its own instead (`GuiFallback`).
 
 ### Built-in settings
 
@@ -759,7 +759,7 @@ local ESP = UI:CreateESP({ Parent = Visuals })
 local ESP = UI:CreateESP({ Parent = Home:CreateSection({ Name = 'ESP' }) })
 ```
 
-Players get toggles for the box, corner boxes, skeleton, names and distance, plus show team, team colours, both colours, max distance, thickness, text size, font, text outline and display names. The controls use flags (`ESP.Boxes`, `ESP.Colour` and so on), so they save with configs. Options you pass become the starting values:
+Players get toggles for the box, corner boxes, skeleton, names, distance and health bar, plus show team, team colours, both colours, max distance, thickness, text size, font, text outline and display names. The controls use flags (`ESP.Boxes`, `ESP.Colour` and so on), so they save with configs. Options you pass become the starting values:
 
 ```lua
 local ESP = UI:CreateESP({
@@ -801,6 +801,7 @@ All of them are in `UI.Config.ESP` too, as the defaults.
 | `Skeleton` | `false` | Lines between the joints. Works on R6 and R15. |
 | `Names` | `true` | Name above the box. |
 | `Distance` | `true` | Distance under the box. |
+| `HealthBar` | `true` | Bar on the left of the box. Drains from the top and goes green, yellow, red. |
 | `ShowTeam` | `true` | `false` hides players on your team. |
 | `TeamColours` | `false` | Colours each player with their Roblox team colour. |
 | `Colour` | white | Colour for everyone else. |
@@ -814,6 +815,12 @@ All of them are in `UI.Config.ESP` too, as the defaults.
 | `Outline` | `true` | Dark outline around text. |
 | `BoxRatio` | `1.8` | Box height compared with its width. |
 | `CornerLength` | `0.25` | Corner arm length, as a share of the box. |
+| `HealthBarWidth` | `2` | Pixels. |
+| `HealthBarGap` | `3` | Pixels between the bar and the box. |
+| `HealthColour` | green | Full health. |
+| `MidHealthColour` | yellow | Half health. |
+| `LowHealthColour` | red | Nearly empty. |
+| `HealthBarBackground` | black | The backing behind the bar. |
 | `UseDisplayName` | `true` | Shows display names instead of usernames. |
 | `DistanceFormat` | `'%dm'` | How the distance reads. The number is in studs. |
 | `Parent` | none | A tab or section to build the settings into. Set at creation only. |
@@ -895,7 +902,7 @@ local Window = UI:Create({ Name = 'My Game' })
 | `CommandBar` | | `Enabled`, `Key`, `Position`, `CloseAfterRunning`, `MaxSuggestions`, `HistorySize`, `BuiltInCommands` |
 | `Console` | | `OpenOnRun`, `MaxEntries` |
 | `MobileButton` | | `Enabled`, `Show` (`'Auto'` or `'Always'`), size and drag settings |
-| `ESPPreview` | | Panel size, camera, lighting, `Rig`, `RigColour`, `RigAngle` |
+| `ESPPreview` | | Panel size, camera, lighting, `Rig`, `RigColour`, `RigAngle`, `Health` (the preview rig's health) |
 | `ESP` | | Defaults for `UI:CreateESP`. See [ESP](#esp). |
 | `ESPControls` | | Section names, `Preview`, slider ranges and the fallback gui's `GuiDisplayOrder` |
 | `Stats` | | `Enabled`, `Position`, `UpdateRate`, `GoodPing`, `OkPing`, `Region` |
