@@ -1136,6 +1136,7 @@ function Window.new(Info: { [string]: any })
 		Scales = {},
 		ThemeGoals = setmetatable({}, { __mode = 'k' }), -- hover goals; dropped once their object is gone
 		PlayerLists = {},
+		ESPs = {}, -- ESPs whose controls live here; destroyed with the window
 
 		Stats = nil,
 		StatsAspect = nil,
@@ -2272,6 +2273,10 @@ function Window:Destroy()
 
 	for _, List in table.clone(self.PlayerLists) do
 		List:Destroy()
+	end
+
+	for _, Object in table.clone(self.ESPs) do
+		Object:Destroy()
 	end
 
 	if self.StatsConnection then
@@ -9845,6 +9850,14 @@ function ESP:AddControls(Parent: any)
 	local Controls = self.Controls or {}
 	self.Controls = Controls
 
+	-- Closing the window also turns the ESP off
+	local Owner = Parent.Window
+
+	if Owner and not table.find(Owner.ESPs, self) then
+		self.Window = Owner
+		table.insert(Owner.ESPs, self)
+	end
+
 
 	-- Flags save the settings with configs; an empty prefix turns that off
 	local function Flag(Option: string): string?
@@ -9973,6 +9986,11 @@ function ESP:Destroy()
 	if self.Gui then
 		self.Gui:Destroy()
 		self.Gui = nil
+	end
+
+	if self.Window then
+		RemoveValue(self.Window.ESPs, self)
+		self.Window = nil
 	end
 end
 
