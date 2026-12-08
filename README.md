@@ -891,7 +891,8 @@ local Window = UI:Create({ Name = 'My Game' })
 | `IconsUrl` | this repo's `icons` file | Where a loadstring copy downloads its icon list. |
 | `IconsCache` | `'Icons.json'` | File (inside `Settings.Folder`) that keeps the icons in use. |
 | `ToggleKey` | `RightShift` | Default key to show and hide the window. |
-| `WindowSize` | `UDim2.fromScale(0.4, 0.5)` | Window size, in screen scale. |
+| `WindowSize` | `UDim2.fromScale(0.4, 0.5)` | Window size, in screen scale, before `SizeScale`. |
+| `SizeScale` | `0.8` | Size of the whole UI at 100% scale. Studio's small viewport makes the UI look smaller than it is in game, so check sizes in a real game. |
 | `TextScale` | `1` | Multiplies all text sizes. |
 | `TweenTime` | `0.18` | Length of UI animations. |
 | `LoadingScreen` | `true` | |
