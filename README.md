@@ -163,6 +163,10 @@ local Aim = Combat:CreateSection({ Name = 'Aim' })
 | `CreateSection` option | Type | Default | Description |
 |---|---|---|---|
 | `Name` | string | `'Section'` | Heading shown above the section's elements. |
+| `Collapsible` | boolean | `true` | Clicking the heading folds the section away. |
+| `Folded` | boolean | `false` | Starts folded. Once a player folds or opens a section, their choice is remembered instead. |
+
+`Section:SetFolded(true)` folds a section from code, and `Section.Folded` says whether it is folded. Search still finds elements in folded sections and opens the section when you jump to one. An element hidden with `:SetVisible(false)` stays hidden when its section opens.
 
 `Tab:Select()` opens a tab from code. The Settings tab is added for you as the last tab.
 
@@ -908,6 +912,7 @@ local Window = UI:Create({ Name = 'My Game' })
 | `ESPControls` | | Section names, `Preview`, `TeamSettings` (`'Auto'` shows them only while the game has teams, or `'Always'`), slider ranges and the fallback gui's `GuiDisplayOrder` |
 | `Stats` | | `Enabled`, `Position`, `UpdateRate`, `GoodPing`, `OkPing`, `Region` |
 | `PlayerList` | | `ShowSelf`, `Spectate`, `SelfTag`, `EmptyText` |
+| `Sections` | | `Collapsible` (default for every section), `RememberFolded` |
 | `Settings` | | `Enabled`, `Folder`, default theme, scale, transparency and background values |
 | `Plexus` | | The animated background: `WindowArea` (`'Pages'`, `'Sidebar'` or `false`), `WindowOpacity`, mesh and motion values |
 
