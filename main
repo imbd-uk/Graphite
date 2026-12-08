@@ -209,6 +209,11 @@ local Config = {
 		EmptyText = 'No other players in the server.'
 	},
 
+	Sections = {
+		Collapsible = true, -- clicking a section's title folds it; a section can turn this off with Collapsible = false
+		RememberFolded = true -- keeps each section folded or open between sessions
+	},
+
 	Settings = {
 		Enabled = true, -- adds the Settings tab
 		Folder = 'Graphite',
@@ -2344,6 +2349,7 @@ function Tab.new(ParentWindow: any, Info: { [string]: any })
 		Content = nil,
 
 		SectionCount = 0,
+		Sections = {},
 		Active = false
 	}
 
@@ -2476,17 +2482,28 @@ end
 
 
 function Tab:CreateSection(Options: { [string]: any }?)
-	local Info = UI:Validate({ Name = 'Section' }, Options)
+	local Info = UI:Validate({
+		Name = 'Section',
+		Collapsible = Config.Sections.Collapsible,
+		Folded = false
+	}, Options)
 
 	self.SectionCount += 1
 
-	return Section.new(self, Info, self.SectionCount)
+	local Object = Section.new(self, Info, self.SectionCount)
+	self.Sections[self.SectionCount] = Object
+
+	return Object
 end
 
 
 -- Sections
 
 function Section.new(ParentTab: any, Info: { [string]: any }, Index: number)
+	local Key = ('%s/%s'):format(ParentTab.Name, Info.Name)
+	local Saved = Config.Sections.RememberFolded and ParentTab.Window.Settings.Folded[Key]
+	local Collapsible = Info.Collapsible == true
+
 	local self = {
 		Tab = ParentTab,
 		Window = ParentTab.Window,
@@ -2495,7 +2512,12 @@ function Section.new(ParentTab: any, Info: { [string]: any }, Index: number)
 		Index = Index,
 		Count = 0,
 
-		Header = nil
+		Key = Key,
+		Collapsible = Collapsible,
+		Folded = Collapsible and (if type(Saved) == 'boolean' then Saved else Info.Folded == true),
+
+		Header = nil,
+		Arrow = nil
 	}
 
 	setmetatable(self, Section)
@@ -2524,6 +2546,57 @@ function Section:Init()
 		Size = UDim2.fromScale(0.8, 0.56),
 		Parent = self.Header
 	})
+
+	if not self.Collapsible then return end
+
+	-- Points down while open, right while folded
+	self.Arrow = Chevron(Theme.TextMuted, self.Folded and 0 or 90)
+	self.Arrow.AnchorPoint = Vector2.new(1, 0.5)
+	self.Arrow.Position = UDim2.fromScale(0.995, 0.57)
+	self.Arrow.Size = UDim2.fromScale(1, 0.38)
+	self.Arrow.Parent = self.Header
+
+	local Button = Create('TextButton', {
+		Name = 'Fold',
+		Text = '',
+		AutoButtonColor = false,
+		BackgroundTransparency = 1,
+		Size = UDim2.fromScale(1, 1),
+		ZIndex = 2,
+		Parent = self.Header
+	})
+
+	self.Window:Hover(Button, self.Arrow, { ImageColor3 = Theme.TextMuted }, { ImageColor3 = Theme.Text })
+
+	self.Window:Connect(Button.MouseButton1Click, function()
+		self:SetFolded(not self.Folded)
+	end)
+end
+
+
+function Section:SetFolded(State: boolean)
+	if not self.Collapsible or self.Folded == State then return end
+
+	self.Folded = State
+	self:Render()
+
+	Tween(self.Arrow, { Rotation = State and 0 or 90 })
+
+	if Config.Sections.RememberFolded then
+		self.Window.Settings.Folded[self.Key] = State
+		self.Window:SaveSettings()
+	end
+end
+
+
+-- Every row in the section's order range; rows hidden with SetVisible stay hidden when it opens
+function Section:Render()
+	for _, Child in self.Tab.Content:GetChildren() do
+		if not Child:IsA('GuiObject') or Child == self.Header then continue end
+		if Child.LayoutOrder // 1000 ~= self.Index then continue end
+
+		Child.Visible = not self.Folded and Child:GetAttribute('Hidden') ~= true
+	end
 end
 
 
@@ -2627,6 +2700,8 @@ local function NewElement(Owner: any, Class: any, Options: { [string]: any }, Se
 		self.Window:Hover(self.Row, self.Row, { BackgroundColor3 = Theme.Surface }, { BackgroundColor3 = Theme.SurfaceRaised })
 	end
 
+	-- Rows added to a folded section start hidden
+	self.Row.Visible = not Owner.Folded
 	self.Row.Parent = Owner.Tab.Content
 
 	if self.Flag then
@@ -2679,7 +2754,8 @@ end
 
 
 function Element:SetVisible(Visible: boolean)
-	self.Row.Visible = Visible
+	self.Row:SetAttribute('Hidden', not Visible or nil)
+	self.Row.Visible = Visible and not (self.Section and self.Section.Folded)
 end
 
 
@@ -5601,7 +5677,10 @@ function Window:DefaultSettings(): { [string]: any }
 
 		-- -1 means the default spot at the top centre
 		MobileX = -1,
-		MobileY = -1
+		MobileY = -1,
+
+		-- Folded sections, by 'Tab/Section'
+		Folded = {}
 	}
 end
 
@@ -7129,6 +7208,7 @@ function PlayerList:Init()
 	end
 
 	self:Sort()
+	self.Container.Visible = not self.Section.Folded
 	self.Container.Parent = self.Section.Tab.Content
 end
 
@@ -7542,7 +7622,8 @@ end
 
 
 function PlayerList:SetVisible(Visible: boolean)
-	self.Container.Visible = Visible
+	self.Container:SetAttribute('Hidden', not Visible or nil)
+	self.Container.Visible = Visible and not self.Section.Folded
 end
 
 
@@ -8090,7 +8171,7 @@ function Window:FindElements(Query: string): { any }
 	local Scored = {}
 
 	for _, Object in self.Elements do
-		if not Object.Row or not Object.Name or not Object.Row.Visible then continue end
+		if not Object.Row or not Object.Name or Object.Row:GetAttribute('Hidden') then continue end
 
 		local Name = Object.Name:lower()
 		local Start = Name:find(Search, 1, true)
@@ -8226,6 +8307,7 @@ function Window:JumpTo(Object: any)
 
 	local OwnerTab = Object.Section.Tab
 	OwnerTab:Select()
+	Object.Section:SetFolded(false)
 
 	task.defer(function()
 		local Content = OwnerTab.Content
