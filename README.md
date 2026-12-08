@@ -759,7 +759,7 @@ local ESP = UI:CreateESP({ Parent = Visuals })
 local ESP = UI:CreateESP({ Parent = Home:CreateSection({ Name = 'ESP' }) })
 ```
 
-Players get toggles for the box, corner boxes, skeleton, names, distance and health bar, plus show team, team colours, both colours, max distance, thickness, text size, font, text outline and display names. The controls use flags (`ESP.Boxes`, `ESP.Colour` and so on), so they save with configs. Options you pass become the starting values:
+Players get toggles for the box, corner boxes, skeleton, names, distance and health bar, plus colour, max distance, thickness, text size, font, text outline and display names. Show team, team colours and teammate colour appear only while the game has teams. The controls use flags (`ESP.Boxes`, `ESP.Colour` and so on), so they save with configs. Options you pass become the starting values:
 
 ```lua
 local ESP = UI:CreateESP({
@@ -813,6 +813,7 @@ All of them are in `UI.Config.ESP` too, as the defaults.
 | `TextSize` | `14` | |
 | `Font` | `2` | Drawing font: `0` UI, `1` System, `2` Plex, `3` Monospace. |
 | `Outline` | `true` | Dark outline around text. |
+| `TextGap` | `4` | Pixels between the box and the name or distance, so they clear the health bar. |
 | `BoxRatio` | `1.8` | Box height compared with its width. |
 | `CornerLength` | `0.25` | Corner arm length, as a share of the box. |
 | `HealthBarWidth` | `2` | Pixels. |
@@ -904,7 +905,7 @@ local Window = UI:Create({ Name = 'My Game' })
 | `MobileButton` | | `Enabled`, `Show` (`'Auto'` or `'Always'`), size and drag settings |
 | `ESPPreview` | | Panel size, camera, lighting, `Rig`, `RigColour`, `RigAngle`, `Health` (the preview rig's health) |
 | `ESP` | | Defaults for `UI:CreateESP`. See [ESP](#esp). |
-| `ESPControls` | | Section names, `Preview`, slider ranges and the fallback gui's `GuiDisplayOrder` |
+| `ESPControls` | | Section names, `Preview`, `TeamSettings` (`'Auto'` shows them only while the game has teams, or `'Always'`), slider ranges and the fallback gui's `GuiDisplayOrder` |
 | `Stats` | | `Enabled`, `Position`, `UpdateRate`, `GoodPing`, `OkPing`, `Region` |
 | `PlayerList` | | `ShowSelf`, `Spectate`, `SelfTag`, `EmptyText` |
 | `Settings` | | `Enabled`, `Folder`, default theme, scale, transparency and background values |
