@@ -49,7 +49,7 @@ Where `loadstring` and `game:HttpGet` are available, you don't need to add any s
 local UI = loadstring(game:HttpGet('https://raw.githubusercontent.com/imbd-uk/Graphite/main/main'))()
 ```
 
-Graphite downloads its icon list from this repo by itself. Use `UI` exactly like the [Quick start](#quick-start) below; just leave out the `require` line.
+Graphite downloads its icon list from this repo the first time it needs an icon. If the client can write files, it saves just the icons it used to `Graphite/Icons.json`, so later runs don't download anything. Use `UI` exactly like the [Quick start](#quick-start) below; just leave out the `require` line.
 
 ### ModuleScript (Roblox Studio)
 
@@ -687,7 +687,15 @@ Players manage configs in the Settings tab: save, load, delete, choose one to lo
 | `Window:ExportConfig()` | string | A share code with the current values. |
 | `Window:ImportConfig(Code)` | `ok, error?` | Applies a share code. |
 
-Configs are stored as files in the `Graphite` folder when the environment has `writefile`/`readfile`. Without them, they're kept in memory for the session. Flags that load before their element exists are applied as soon as it's created.
+When the client has `writefile`/`readfile`, Graphite saves to files:
+
+| File | What's in it |
+|---|---|
+| `Graphite/<Window name>/Settings.json` | Everything in the Settings tab. Loaded when the window opens. |
+| `Graphite/<Window name>/Configs/*.json` | Saved configs. |
+| `Graphite/Icons.json` | Only the icons that have been used. |
+
+Without file functions, settings and configs are kept in memory for the session. Flags that load before their element exists are applied as soon as it's created.
 
 ---
 
@@ -761,6 +769,7 @@ local Window = UI:Create({ Name = 'My Game' })
 | Key | Default | Description |
 |---|---|---|
 | `IconsUrl` | this repo's `icons` file | Where a loadstring copy downloads its icon list. |
+| `IconsCache` | `'Icons.json'` | File (inside `Settings.Folder`) that keeps the icons in use. |
 | `ToggleKey` | `RightShift` | Default key to show and hide the window. |
 | `WindowSize` | `UDim2.fromScale(0.4, 0.5)` | Window size, in screen scale. |
 | `TextScale` | `1` | Multiplies all text sizes. |
