@@ -46,6 +46,7 @@ local Config = {
 
 	-- Downloaded when there's no Icons module inside this one (loadstring installs)
 	IconsUrl = 'https://raw.githubusercontent.com/imbd-uk/Graphite/main/icons',
+	IconsCache = 'Icons.json', -- the icons that have been used, saved inside Settings.Folder when the client can write files
 
 	TweenTime = 0.18,
 	SliderTweenTime = 0.12,
@@ -224,28 +225,8 @@ local Config = {
 	}
 }
 
--- A local Icons module wins; a loadstring copy has no children, so it downloads the list.
--- The last check waits, in case a required copy's Icons module hasn't replicated yet
-local function LoadIcons(): ({ [string]: number }, boolean)
-	local Here = typeof(script) == 'Instance' and script or nil
-	local Child = Here and Here:FindFirstChild('Icons')
-	if Child then return require(Child), true end
-
-	local Ok, List = pcall(function()
-		return loadstring(game:HttpGet(Config.IconsUrl))()
-	end)
-
-	if Ok and type(List) == 'table' then return List, true end
-
-	Child = Here and Here:WaitForChild('Icons', 5)
-	if Child then return require(Child), true end
-
-	warn('[Graphite] Could not load the icon list, icons will be blank')
-
-	return {}, false
-end
-
-local Icons, IconsLoaded = LoadIcons()
+-- Set in the Files section, once the file helpers exist
+local FindIcon: (Name: string) -> (number?, boolean)
 
 local TweenDefault = TweenInfo.new(Config.TweenTime, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
 local TextRatioCache = {}
@@ -643,11 +624,11 @@ local function IconImage(Icon: any): string
 	if type(Icon) ~= 'string' or Icon == '' then return '' end
 	if Icon:sub(1, 3) == 'rbx' then return Icon end
 
-	local Id = Icons[Icon:gsub('^lucide%-', '')]
+	local Id, Checked = FindIcon((Icon:gsub('^lucide%-', '')))
 
 	if not Id then
-		-- Without a list every name is unknown, and LoadIcons has already warned once
-		if IconsLoaded then
+		-- Without the list every name is a miss, and it has already warned once
+		if Checked then
 			warn(('[Graphite] Unknown icon "%s", see lucide.dev for names'):format(Icon))
 		end
 
@@ -5258,6 +5239,97 @@ local function Decode(Text: string?): any
 
 	local Ok, Data = pcall(HttpService.JSONDecode, HttpService, Text)
 	return Ok and Data or nil
+end
+
+
+-- Icons. Only the ones in use are kept, saved to IconsCache when the client can write files;
+-- the full list is fetched once, and only when an icon isn't saved yet
+
+local IconCachePath = Config.Settings.Folder .. '/' .. Config.IconsCache
+local IconCache: { [string]: number } = {}
+local IconList: { [string]: number }? = nil
+local IconListFailed = false
+local IconSaveQueued = false
+
+do
+	local Saved = FileSystem.Native and Decode(FileSystem.Read(IconCachePath))
+
+	if type(Saved) == 'table' then
+		for Name, Id in Saved do
+			if type(Name) == 'string' and type(Id) == 'number' then
+				IconCache[Name] = Id
+			end
+		end
+	end
+end
+
+
+-- A local Icons module, else a download (loadstring installs have no children).
+-- The last check waits, in case a required copy's Icons module hasn't replicated yet
+local function LoadIconList(): { [string]: number }?
+	if IconList or IconListFailed then return IconList end
+
+	local Here = typeof(script) == 'Instance' and script or nil
+	local Child = Here and Here:FindFirstChild('Icons')
+
+	if not Child then
+		local Ok, List = pcall(function()
+			return loadstring(game:HttpGet(Config.IconsUrl))()
+		end)
+
+		if Ok and type(List) == 'table' then
+			IconList = List
+			return IconList
+		end
+
+		Child = Here and Here:WaitForChild('Icons', 5)
+	end
+
+	if Child then
+		IconList = require(Child)
+		return IconList
+	end
+
+	IconListFailed = true
+	warn('[Graphite] Could not load the icon list, icons will be blank')
+
+	return nil
+end
+
+
+-- Deferred, so building a window writes the file once rather than per icon
+local function SaveIconCache()
+	if not FileSystem.Native or IconSaveQueued then return end
+	IconSaveQueued = true
+
+	task.defer(function()
+		IconSaveQueued = false
+
+		local Text = Encode(IconCache)
+
+		if Text then
+			FileSystem.Write(IconCachePath, Text)
+		end
+	end)
+end
+
+
+-- Also says whether the full list was checked, so a miss there means a wrong name
+FindIcon = function(Name: string): (number?, boolean)
+	local Id = IconCache[Name]
+	if Id then return Id, true end
+
+	local List = LoadIconList()
+	if not List then return nil, false end
+
+	Id = List[Name]
+
+	if Id then
+		IconCache[Name] = Id
+		SaveIconCache()
+	end
+
+	return Id, true
 end
 
 
