@@ -55,6 +55,16 @@ local Config = {
 	ToggleKey = Enum.KeyCode.RightShift,
 
 	WindowSize = UDim2.fromScale(0.4, 0.5),
+	RememberPosition = true, -- the window reopens where it was last dragged to
+	RememberTab = true, -- and on the tab that was open last
+	TabLocation = 'Side', -- Side (a sidebar) or Top (a strip under the title bar); a window can pick its own with TabLocation
+
+	TopTabs = {
+		Height = 0.07, -- strip height, as a share of the window's height
+		ContentWidth = 0.75, -- page width, as a share of the window; 0.75 keeps rows the size they are beside a sidebar
+		ShowProfile = true, -- your avatar and name at the right end of the strip
+		Centred = true -- tabs sit in the middle of the strip; false lines them up from the left
+	},
 	SizeScale = 0.8, -- size of the whole UI at 100% scale; Studio's small viewport makes it look smaller than in game
 	TextScale = 1,
 
@@ -271,7 +281,7 @@ local Config = {
 	Plexus = {
 		Seed = 7, -- frame rate lives in Settings.PlexusFps
 
-		WindowArea = 'Pages', -- also draw it in the window: 'Pages' (main background), 'Sidebar' or false (follows the Animated Background setting)
+		WindowArea = 'Pages', -- also draw it in the window: 'Pages' (main background), 'Sidebar' or false (follows the Animated Background setting); top tabs always use the main background
 		WindowOpacity = 0.6, -- strength inside the window compared with the loading screen
 		SidebarHeight = 0.82, -- share of the sidebar it covers from the top, stopping above the profile card
 
@@ -1102,6 +1112,7 @@ function UI:Create(Info: { [string]: any }?)
 		Name = 'Graphite',
 		Version = '',
 		Key = Config.ToggleKey,
+		TabLocation = Config.TabLocation,
 		LoadingScreen = Config.LoadingScreen,
 		LoadingTime = Config.LoadingTime
 	}, Info)
@@ -1142,7 +1153,9 @@ function Window.new(Info: { [string]: any })
 
 		Plexus = nil,
 		WindowPlexus = nil,
+		TopTabs = Info.TabLocation == 'Top',
 		Sidebar = nil,
+		TabStrip = nil,
 		LoadingCard = nil,
 		LoadingThread = nil,
 
@@ -1235,7 +1248,12 @@ function Window:Init()
 
 	self:BuildMain()
 	self:BuildTopBar()
-	self:BuildSidebar()
+
+	if self.TopTabs then
+		self:BuildTabStrip()
+	else
+		self:BuildSidebar()
+	end
 	self:BuildConfirm()
 	self:BuildNotifications()
 	self:BuildCommandBar()
@@ -1320,7 +1338,7 @@ end
 
 
 -- Drags Target by Handle, kept in Scale so it stays put across resolutions
-function Window:DragHandle(Handle: GuiObject, Target: GuiObject, Owner: any?, OnStart: (() -> ())?)
+function Window:DragHandle(Handle: GuiObject, Target: GuiObject, Owner: any?, OnStart: (() -> ())?, OnEnd: (() -> ())?)
 	local Tracker = Owner or self
 
 	Tracker:Connect(Handle.InputBegan, function(Input: InputObject)
@@ -1338,7 +1356,7 @@ function Window:DragHandle(Handle: GuiObject, Target: GuiObject, Owner: any?, On
 			local Delta = Current.Position - Start
 
 			Target.Position = Origin + UDim2.fromScale(Delta.X / Screen.X, Delta.Y / Screen.Y)
-		end)
+		end, OnEnd)
 	end)
 end
 
@@ -1350,7 +1368,7 @@ function Window:BuildMain()
 		Name = 'Main',
 		-- Pinned by the top edge so minimising keeps the title bar where it is
 		AnchorPoint = Vector2.new(0.5, 0),
-		Position = UDim2.fromScale(0.5, 0.25),
+		Position = self:SavedWindowPosition(),
 		Size = self.WindowSize,
 		BackgroundColor3 = Theme.Background,
 		BorderSizePixel = 0,
@@ -1431,7 +1449,16 @@ function Window:BuildTopBar()
 			Parent = Heading
 		})
 
-		Aspect(TextRatio(self.Info.Version, VersionFont), Enum.DominantAxis.Height).Parent = Version
+		-- Width from the height, but the text has a minimum size, so never narrower than that needs
+		local Ratio = TextRatio(self.Info.Version, VersionFont)
+
+		local function Fit()
+			local Height = math.max(Version.AbsoluteSize.Y, Config.SecondaryText.MinSize)
+			Version.Size = UDim2.new(0, math.ceil(Height * Ratio), Version.Size.Y.Scale, 0)
+		end
+
+		self:Connect(Version:GetPropertyChangedSignal('AbsoluteSize'), Fit)
+		Fit()
 	end
 
 	local Controls = Create('Frame', {
@@ -1467,7 +1494,32 @@ function Window:BuildTopBar()
 		self:ShowConfirm()
 	end)
 
-	self:DragHandle(Top, self.Main)
+	self:DragHandle(Top, self.Main, nil, nil, function()
+		self:SaveWindowPosition()
+	end)
+end
+
+
+-- Where the window was last left, kept on screen in case the resolution changed
+function Window:SavedWindowPosition(): UDim2
+	local Settings = self.Settings
+
+	if not Config.RememberPosition or Settings.WindowX < 0 then
+		return UDim2.fromScale(0.5, 0.25)
+	end
+
+	return UDim2.fromScale(math.clamp(Settings.WindowX, 0, 1), math.clamp(Settings.WindowY, 0, 0.9))
+end
+
+
+function Window:SaveWindowPosition()
+	if not Config.RememberPosition then return end
+
+	local Position = self.Main.Position
+	self.Settings.WindowX = Position.X.Scale
+	self.Settings.WindowY = Position.Y.Scale
+
+	self:SaveSettings()
 end
 
 
@@ -1565,6 +1617,121 @@ function Window:BuildSidebar()
 		Name = 'Pages',
 		Position = UDim2.fromScale(0.25, 0),
 		Size = UDim2.fromScale(0.75, 1),
+		BackgroundTransparency = 1,
+		Parent = self.Body
+	})
+end
+
+
+-- Tabs along a strip under the title bar, with the pages centred below
+function Window:BuildTabStrip()
+	local Settings = Config.TopTabs
+	local Height = Settings.Height
+
+	local Strip = Create('Frame', {
+		Name = 'TabStrip',
+		LayoutOrder = 2,
+		Size = UDim2.fromScale(1, 0),
+		BackgroundColor3 = Theme.Surface,
+		BorderSizePixel = 0,
+		Parent = self.Layout
+	}, {
+		RowAspect(1.45 / Height),
+		Divider(true)
+	})
+
+	self.TabStrip = Strip
+
+	-- No line between the title bar and the strip, so they read as one header
+	self.Layout.Top.Divider.Visible = false
+
+	-- Centred tabs keep as clear of the left edge as the profile is of the right, so they stay in the middle
+	local Centred = Settings.Centred
+	local Width = if not Settings.ShowProfile then 0.97 elseif Centred then 0.6 else 0.78
+
+	self.TabList = Create('ScrollingFrame', {
+		Name = 'Tabs',
+		AnchorPoint = Vector2.new(Centred and 0.5 or 0, 0.5),
+		Position = UDim2.fromScale(Centred and 0.5 or 0.015, 0.5),
+		Size = UDim2.fromScale(Width, 0.9),
+		Selectable = false,
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 0,
+		ScrollingDirection = Enum.ScrollingDirection.X,
+		CanvasSize = UDim2.new(),
+		Parent = Strip
+	}, {
+		HorizontalList(UDim.new(0, 4), Centred and Enum.HorizontalAlignment.Center or Enum.HorizontalAlignment.Left)
+	})
+
+	-- Centred only while every tab fits: centring an overflowing list pushes the first tabs off the left edge.
+	-- The canvas is sized by hand, as automatic sizing ignores the scale-sized tab buttons
+	local List = self.TabList
+	local ListLayout = List:FindFirstChildOfClass('UIListLayout')
+
+	local function Align()
+		local Content = ListLayout.AbsoluteContentSize.X
+		local Fits = Content <= List.AbsoluteSize.X + 1
+
+		ListLayout.HorizontalAlignment = if Centred and Fits then Enum.HorizontalAlignment.Center else Enum.HorizontalAlignment.Left
+		List.CanvasSize = if Fits then UDim2.new() else UDim2.fromOffset(Content, 0)
+	end
+
+	self:Connect(ListLayout:GetPropertyChangedSignal('AbsoluteContentSize'), Align)
+	self:Connect(List:GetPropertyChangedSignal('AbsoluteSize'), Align)
+
+	if Settings.ShowProfile then
+		local Profile = Create('Frame', {
+			Name = 'Profile',
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.fromScale(0.985, 0.5),
+			Size = UDim2.fromScale(0.18, 0.8),
+			BackgroundTransparency = 1,
+			Parent = Strip
+		}, {
+			HorizontalList(UDim.new(0, 6), Enum.HorizontalAlignment.Right)
+		})
+
+		Label({
+			Name = 'DisplayName',
+			LayoutOrder = 1,
+			Text = LocalPlayer.DisplayName,
+			TextColor3 = Theme.TextMuted,
+			FontFace = GetFont(Enum.FontWeight.Medium),
+			TextXAlignment = Enum.TextXAlignment.Right,
+			Size = UDim2.fromScale(0.7, 0.55),
+			TextTruncate = Enum.TextTruncate.AtEnd,
+			Parent = Profile
+		})
+
+		Create('ImageLabel', {
+			Name = 'Avatar',
+			LayoutOrder = 2,
+			Size = UDim2.fromScale(1, 1),
+			BackgroundColor3 = Theme.SurfaceRaised,
+			Image = ('rbxthumb://type=AvatarHeadShot&id=%d&w=150&h=150'):format(LocalPlayer.UserId),
+			Parent = Profile
+		}, {
+			Aspect(1, Enum.DominantAxis.Height),
+			Corner(),
+			Stroke(0.9)
+		})
+	end
+
+	self.Body = Create('Frame', {
+		Name = 'Body',
+		LayoutOrder = 3,
+		Size = UDim2.fromScale(1, 0),
+		BackgroundTransparency = 1,
+		Parent = self.Layout
+	}, { RowAspect(1.45 / (0.92 - Height)) })
+
+	self.Pages = Create('Frame', {
+		Name = 'Pages',
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.fromScale(0.5, 0),
+		Size = UDim2.fromScale(Settings.ContentWidth, 1),
 		BackgroundTransparency = 1,
 		Parent = self.Body
 	})
@@ -2731,8 +2898,15 @@ function Window:CreateTab(Options: { [string]: any }?)
 	local NewTab = Tab.new(self, Info)
 	table.insert(self.Tabs, NewTab)
 
-	if not self.ActiveTab then
-		NewTab:Select()
+	-- The first tab opens until the one that was open last turns up
+	local Remembered = Config.RememberTab and not self.TabRestored and Info.Name == self.Settings.LastTab
+
+	if Remembered then
+		self.TabRestored = true
+	end
+
+	if not self.ActiveTab or Remembered then
+		NewTab:Select(true)
 	end
 
 	return NewTab
@@ -2768,26 +2942,47 @@ end
 function Tab:Init()
 	local Owner = self.Window
 	local HasIcon = self.Icon ~= ''
+	local Medium = GetFont(Enum.FontWeight.Medium)
+	local IconX, LabelX, LabelWidth = 0.08, HasIcon and 0.3 or 0.1, HasIcon and 0.65 or 0.85
+	local Ratio = nil
+
+	-- Top tabs are as wide as their name; spacing is in units of the button's height
+	if Owner.TopTabs then
+		local TextWidth = 0.46 * TextRatio(self.Name, Medium)
+		local Start = HasIcon and 1.1 or 0.35
+
+		Ratio = Start + TextWidth + 0.35
+		IconX = 0.35 / Ratio
+		LabelX = Start / Ratio
+		LabelWidth = TextWidth / Ratio
+	end
 
 	self.Button = Clickable({
 		Name = self.Name,
 		LayoutOrder = #Owner.Tabs + 1,
-		Size = UDim2.fromScale(1, 0),
+		Size = UDim2.fromScale(1, if Ratio then 1 else 0),
 		BackgroundColor3 = Theme.SurfaceRaised,
 		BackgroundTransparency = 1,
 		Parent = Owner.TabList
 	}, {
-		RowAspect(4.1),
+		if Ratio then Aspect(Ratio, Enum.DominantAxis.Height) else RowAspect(4.1),
 		Corner(UDim.new(0.15, 0))
 	})
 
 	self.Indicator = Indicator(self.Button)
 
+	-- Under the name instead of beside it
+	if Ratio then
+		self.Indicator.AnchorPoint = Vector2.new(0.5, 1)
+		self.Indicator.Position = UDim2.fromScale(0.5, 1)
+		self.Indicator.Size = UDim2.new(0.4, 0, 0, 2)
+	end
+
 	if HasIcon then
 		self.IconLabel = Create('ImageLabel', {
 			Name = 'Icon',
 			AnchorPoint = Vector2.new(0, 0.5),
-			Position = UDim2.fromScale(0.08, 0.5),
+			Position = UDim2.fromScale(IconX, 0.5),
 			Size = UDim2.fromScale(1, 0.5),
 			BackgroundTransparency = 1,
 			Image = IconImage(self.Icon),
@@ -2800,10 +2995,10 @@ function Tab:Init()
 		Name = 'Label',
 		Text = self.Name,
 		TextColor3 = Theme.TextMuted,
-		FontFace = GetFont(Enum.FontWeight.Medium),
+		FontFace = Medium,
 		AnchorPoint = Vector2.new(0, 0.5),
-		Position = UDim2.fromScale(HasIcon and 0.3 or 0.1, 0.5),
-		Size = UDim2.fromScale(HasIcon and 0.65 or 0.85, 0.46),
+		Position = UDim2.fromScale(LabelX, 0.5),
+		Size = UDim2.fromScale(LabelWidth, 0.46),
 		TextTruncate = Enum.TextTruncate.AtEnd,
 		Parent = self.Button
 	})
@@ -2856,7 +3051,8 @@ function Tab:Init()
 end
 
 
-function Tab:Select()
+-- Automatic is for opening a tab on load, which shouldn't count as the player's choice
+function Tab:Select(Automatic: boolean?)
 	local Owner = self.Window
 	if Owner.ActiveTab == self then return end
 
@@ -2867,6 +3063,38 @@ function Tab:Select()
 	Owner.ActiveTab = self
 	self:SetActive(true)
 	Owner:HideTooltip()
+
+	if Owner.TopTabs then
+		self:ScrollIntoView()
+	end
+
+	if Config.RememberTab and not Automatic then
+		Owner.Settings.LastTab = self.Name
+		Owner:SaveSettings()
+	end
+end
+
+
+-- Top tabs: scrolls the strip just far enough to show this tab
+function Tab:ScrollIntoView()
+	local List = self.Window.TabList
+
+	task.defer(function()
+		if not self.Button.Parent then return end
+
+		local Left = self.Button.AbsolutePosition.X - List.AbsolutePosition.X + List.CanvasPosition.X
+		local Right = Left + self.Button.AbsoluteSize.X
+		local View = List.AbsoluteWindowSize.X
+		local X = List.CanvasPosition.X
+
+		if Left < X then
+			X = Left
+		elseif Right > X + View then
+			X = Right - View
+		end
+
+		List.CanvasPosition = Vector2.new(X, 0)
+	end)
 end
 
 
@@ -4925,7 +5153,7 @@ function ColorPickerElement:Build(Default: Color3, Transparency: number?)
 	Object.Preview = Create('Frame', {
 		Name = 'Preview',
 		Position = UDim2.fromScale(0.72, 0),
-		Size = UDim2.fromScale(0.28, 0.4),
+		Size = UDim2.fromScale(0.28, Object.Alpha and 0.19 or 0.4),
 		BorderSizePixel = 0,
 		Parent = Panel
 	}, {
@@ -4933,11 +5161,14 @@ function ColorPickerElement:Build(Default: Color3, Transparency: number?)
 		Stroke(0.85)
 	})
 
-	local function InfoBox(Name: string, Y: number, ClassName: string): Instance
+	-- A third box for the transparency squeezes the preview to make room
+	local BoxHeight = Object.Alpha and 0.2 or 0.23
+
+	local function InfoBox(Name: string, Y: number): TextBox
 		local Box = Create('Frame', {
 			Name = Name,
 			Position = UDim2.fromScale(0.72, Y),
-			Size = UDim2.fromScale(0.28, 0.23),
+			Size = UDim2.fromScale(0.28, BoxHeight),
 			BackgroundColor3 = Theme.SurfaceRaised,
 			BorderSizePixel = 0,
 			Parent = Panel
@@ -4946,7 +5177,7 @@ function ColorPickerElement:Build(Default: Color3, Transparency: number?)
 			Stroke(0.9)
 		})
 
-		local Text = Create(ClassName, {
+		local Text = Create('TextBox', {
 			Name = 'Label',
 			AnchorPoint = Vector2.new(0.5, 0.5),
 			Position = UDim2.fromScale(0.5, 0.5),
@@ -4955,21 +5186,24 @@ function ColorPickerElement:Build(Default: Color3, Transparency: number?)
 			TextScaled = true,
 			TextColor3 = Theme.Text,
 			FontFace = GetFont(nil, Theme.Mono),
+			ClearTextOnFocus = false,
 			Parent = Box
 		})
 
 		return Text
 	end
 
-	Object.HexBox = InfoBox('Hex', 0.48, 'TextBox')
+	Object.HexBox = InfoBox('Hex', Object.Alpha and 0.24 or 0.48)
+	Object.RGBBox = InfoBox('RGB', Object.Alpha and 0.52 or 0.77)
+
+	if Object.Alpha then
+		Object.AlphaBox = InfoBox('Transparency', 0.8)
+	end
 
 	-- User colours, never recoloured by a theme change
 	Object.Swatch:SetAttribute('Static', true)
 	Object.Preview:SetAttribute('Static', true)
 	Object.SatVal:SetAttribute('Static', true)
-
-	Object.HexBox.ClearTextOnFocus = false
-	Object.RGBLabel = InfoBox('RGB', 0.77, 'TextLabel')
 
 	local Owner = self.Window
 
@@ -5022,6 +5256,35 @@ function ColorPickerElement:Build(Default: Color3, Transparency: number?)
 			Object:Render()
 		end
 	end)
+
+	-- Any three numbers, so 255, 80, 80 and 255 80 80 both work
+	Object:Connect(Object.RGBBox.FocusLost, function()
+		local Values = {}
+
+		for Number in Object.RGBBox.Text:gmatch('%-?%d+') do
+			table.insert(Values, math.clamp(tonumber(Number) :: number, 0, 255))
+		end
+
+		if #Values == 3 then
+			Object:Set(Color3.fromRGB(Values[1], Values[2], Values[3]))
+		else
+			Object:Render()
+		end
+	end)
+
+	-- A percentage like the Transparency slider in Settings: 0 is solid, 100 is invisible
+	if Object.AlphaBox then
+		Object:Connect(Object.AlphaBox.FocusLost, function()
+			local Percent = tonumber(Object.AlphaBox.Text:match('[%d%.]+'))
+
+			if Percent then
+				Object:SetTransparency(Percent / 100)
+			end
+
+			-- Tidies the text even when the value didn't change
+			Object:Render()
+		end)
+	end
 
 	-- Gamepad: the d-pad moves the cursors
 	local Pad = Config.Gamepad
@@ -5117,7 +5380,7 @@ function ColorPickerElement:Render()
 	self.Preview.BackgroundColor3 = Colour
 
 	self.HexBox.Text = '#' .. Colour:ToHex():upper()
-	self.RGBLabel.Text = ('%d, %d, %d'):format(
+	self.RGBBox.Text = ('%d, %d, %d'):format(
 		math.round(Colour.R * 255),
 		math.round(Colour.G * 255),
 		math.round(Colour.B * 255)
@@ -5130,6 +5393,7 @@ function ColorPickerElement:Render()
 		self.Swatch.BackgroundTransparency = self.Transparency
 		self.Preview.BackgroundTransparency = self.Transparency
 		self.HexBox.Text ..= ('%02X'):format(math.round((1 - self.Transparency) * 255))
+		self.AlphaBox.Text = ('%d%%'):format(math.round(self.Transparency * 100))
 	end
 
 	self:RenderReset()
@@ -6450,6 +6714,11 @@ function Window:DefaultSettings(): { [string]: any }
 		MobileX = -1,
 		MobileY = -1,
 
+		-- -1 means centred, where the window first opens
+		WindowX = -1,
+		WindowY = -1,
+		LastTab = '',
+
 		-- Folded sections, by 'Tab/Section'
 		Folded = {}
 	}
@@ -6621,7 +6890,7 @@ function Window:RenderTransparency()
 
 	self.Main.BackgroundTransparency = Alpha
 
-	for _, Object in { self.Layout:FindFirstChild('Top'), self.Body:FindFirstChild('Sidebar') } do
+	for _, Object in { self.Layout:FindFirstChild('Top'), self.Sidebar or self.TabStrip } do
 		Object.BackgroundTransparency = Alpha
 	end
 end
@@ -6633,9 +6902,12 @@ function Window:RenderBackground()
 	local Wanted = Area and self.Settings.AnimatedBackground
 
 	if Wanted and not self.WindowPlexus then
-		local Sidebar = Area == 'Sidebar'
+		local Sidebar = Area == 'Sidebar' and self.Sidebar ~= nil
 
-		self.WindowPlexus = Plexus.new(Sidebar and self.Sidebar or self.Pages, Config.Plexus.WindowOpacity, self.Settings.PlexusFps)
+		-- Top tabs centre the pages, so the mesh fills the whole body behind them
+		local Parent = if Sidebar then self.Sidebar elseif self.TopTabs then self.Body else self.Pages
+
+		self.WindowPlexus = Plexus.new(Parent, Config.Plexus.WindowOpacity, self.Settings.PlexusFps)
 		self.WindowPlexus.Container.ZIndex = 0
 
 		-- Undo the sidebar's padding so the mesh runs edge to edge
@@ -6776,8 +7048,12 @@ end
 function Window:FinishLoading()
 	if self.Destroyed then return end
 
-	if not self.ActiveTab and self.SettingsTab then
-		self.SettingsTab:Select()
+	-- The Settings tab isn't made with CreateTab, so it's remembered here
+	local Remembered = Config.RememberTab and not self.TabRestored and self.Settings.LastTab == 'Settings'
+
+	if self.SettingsTab and (Remembered or not self.ActiveTab) then
+		self.TabRestored = true
+		self.SettingsTab:Select(true)
 	end
 
 	local Autoload = self.Settings.Autoload
@@ -9038,14 +9314,22 @@ function Window:BuildSearch()
 		self:RenderSearch(Input.Text)
 	end)
 
+	-- The results drop below the title bar, so a minimised window opens back up to make room
 	self:Connect(Input.Focused, function()
+		if self.Minimised then
+			self:Minimise(false)
+		end
+
 		self:RenderSearch(Input.Text)
 	end)
 
 	-- Enter jumps to the best match; otherwise wait a moment so a click on a result still lands
+	-- Enter jumps to the highlighted match; the arrow keys move the highlight
 	self:Connect(Input.FocusLost, function(EnterPressed: boolean)
-		if EnterPressed and self.SearchMatches and self.SearchMatches[1] then
-			self:JumpTo(self.SearchMatches[1])
+		local Match = self.SearchMatches and self.SearchMatches[self.SearchIndex or 1]
+
+		if EnterPressed and Match then
+			self:JumpTo(Match)
 			return
 		end
 
@@ -9055,6 +9339,26 @@ function Window:BuildSearch()
 			end
 		end)
 	end)
+
+	self:Connect(UserInputService.InputBegan, function(Key: InputObject)
+		if not Input:IsFocused() then return end
+
+		local Step = if Key.KeyCode == Enum.KeyCode.Down then 1 elseif Key.KeyCode == Enum.KeyCode.Up then -1 else 0
+		local Count = self.SearchMatches and #self.SearchMatches or 0
+
+		if Step ~= 0 and Count > 0 then
+			self:HighlightSearch(((self.SearchIndex or 1) - 1 + Step) % Count + 1)
+		end
+	end)
+end
+
+
+function Window:HighlightSearch(Index: number)
+	self.SearchIndex = Index
+
+	for Position, Row in self.SearchRows or {} do
+		Row.BackgroundTransparency = if Position == Index then 0 else 1
+	end
 end
 
 
@@ -9111,6 +9415,8 @@ function Window:RenderSearch(Query: string)
 	end
 
 	Query = Query:match('^%s*(.-)%s*$')
+	self.SearchRows = {}
+	self.SearchIndex = 1
 
 	if Query == '' then
 		self.SearchMatches = nil
@@ -9169,19 +9475,20 @@ function Window:RenderSearch(Query: string)
 			Parent = Result
 		})
 
-		-- Destroyed with the result, so plain connections are fine here
-		Result.MouseEnter:Connect(function()
-			Result.BackgroundTransparency = 0
-		end)
+		self.SearchRows[Index] = Result
 
-		Result.MouseLeave:Connect(function()
-			Result.BackgroundTransparency = 1
+		-- Hovering moves the same highlight the arrow keys do; destroyed with the result, so plain connections are fine
+		Result.MouseEnter:Connect(function()
+			self:HighlightSearch(Index)
 		end)
 
 		Result.MouseButton1Click:Connect(function()
 			self:JumpTo(Object)
 		end)
 	end
+
+	-- The top match is what Enter picks, so it starts highlighted
+	self:HighlightSearch(1)
 end
 
 
