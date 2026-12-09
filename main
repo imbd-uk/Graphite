@@ -44,6 +44,7 @@ local Theme = {
 
 local Config = {
 	Enabled = true,
+	PrintVersion = true, -- prints Graphite's version to the output the first time a window is made
 
 	-- Downloaded when there's no Icons module inside this one (loadstring installs)
 	IconsUrl = 'https://raw.githubusercontent.com/imbd-uk/Graphite/main/icons',
@@ -93,6 +94,30 @@ local Config = {
 		Dim = 0.4, -- transparency of the cover over a locked element; lower is dimmer
 		Message = 'This option is locked.',
 		NoticeTime = 3 -- how long the 'locked' notification stays
+	},
+
+	Reset = {
+		Enabled = true, -- a changed control shows a reset icon after its title while hovered or selected
+		Icon = 'rotate-ccw'
+	},
+
+	-- Controllers move between controls with the d-pad or stick and press A to use one
+	Gamepad = {
+		Enabled = true,
+		ToggleKey = Enum.KeyCode.ButtonSelect, -- shows or hides the window, or jumps into it when nothing in it is selected
+		BackKey = Enum.KeyCode.ButtonB, -- closes an open list or picker, then the window
+		ResetKey = Enum.KeyCode.ButtonX, -- puts the selected control back to its default
+		PreviousTab = Enum.KeyCode.ButtonL1,
+		NextTab = Enum.KeyCode.ButtonR1,
+
+		RepeatDelay = 0.35, -- holding a direction on a slider or colour repeats after this long
+		RepeatRate = 0.05,
+		FastAfter = 8, -- repeats before a held direction speeds up
+		SliderSteps = 50, -- once sped up, a slider crosses its whole range in about this many steps
+		ColourStep = 0.02,
+		FastColourStep = 0.05,
+		StickDeadzone = 0.6,
+		Outline = 1.5 -- thickness of the outline around the selected control, in pixels
 	},
 
 	CommandBar = {
@@ -1029,8 +1054,11 @@ end
 -- Library
 
 local UI = {}
+UI.Version = '1.0.0'
 UI.Theme = Theme
 UI.Config = Config
+
+local VersionPrinted = false
 
 local Window = {}
 Window.__index = Window
@@ -1059,6 +1087,11 @@ function UI:Create(Info: { [string]: any }?)
 	if not Config.Enabled then
 		warn('[Graphite] Disabled in Config')
 		return nil
+	end
+
+	if Config.PrintVersion and not VersionPrinted then
+		VersionPrinted = true
+		print(('[Graphite] v%s'):format(UI.Version))
 	end
 
 	local Options = self:Validate({
@@ -1143,6 +1176,15 @@ function Window.new(Info: { [string]: any })
 		ThemeGoals = setmetatable({}, { __mode = 'k' }), -- hover goals; dropped once their object is gone
 		PlayerLists = {},
 		ESPs = {}, -- ESPs whose controls live here; destroyed with the window
+		RowOwners = setmetatable({}, { __mode = 'k' }), -- element rows, so a selected button can find its element
+
+		Adjusters = setmetatable({}, { __mode = 'k' }), -- controls the d-pad changes while selected; weak keys, so keep each control on its element
+		SelectionHighlight = nil,
+		SelectedElement = nil,
+		LastSelected = nil,
+		DeselectedAt = 0,
+		HeldAdjust = nil,
+		StickDirection = nil,
 
 		Stats = nil,
 		StatsAspect = nil,
@@ -1198,6 +1240,7 @@ function Window:Init()
 	self:BuildMobileButton()
 	self:SetCommandBarPosition(self.CommandPosition)
 	self:BindInput()
+	self:BuildGamepad()
 
 	if Config.CommandBar.BuiltInCommands then
 		self:AddBuiltInCommands()
@@ -1452,6 +1495,7 @@ function Window:BuildSidebar()
 	self.TabList = Create('ScrollingFrame', {
 		Name = 'Tabs',
 		Size = UDim2.fromScale(1, 0.84),
+		Selectable = false,
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		ScrollBarThickness = 0,
@@ -1527,6 +1571,7 @@ function Window:BuildConfirm()
 	local Overlay = Clickable({
 		Name = 'Confirm',
 		Size = UDim2.fromScale(1, 1),
+		Selectable = false,
 		BackgroundColor3 = Color3.new(0, 0, 0),
 		BackgroundTransparency = 0.45,
 		Visible = false,
@@ -1644,9 +1689,11 @@ function Window:BuildConfirm()
 
 	self:Connect(Cancel.MouseButton1Click, function()
 		Overlay.Visible = false
+		self:SelectFirst()
 	end)
 
 	self.ConfirmOverlay = Overlay
+	self.ConfirmCancel = Cancel
 end
 
 
@@ -1656,6 +1703,10 @@ function Window:ShowConfirm()
 	end
 
 	self.ConfirmOverlay.Visible = true
+
+	if self:UsingGamepad() then
+		GuiService.SelectedObject = self.ConfirmCancel
+	end
 end
 
 
@@ -1693,6 +1744,16 @@ function Window:Toggle(Visible: boolean?)
 	self:RenderMobileButton()
 	self:RenderBackground()
 	self:HideTooltip()
+
+	if not Visible then
+		self:ClearSelection()
+		return
+	end
+
+	-- Deferred so the window is on screen before a control is picked
+	task.defer(function()
+		self:SelectFirst()
+	end)
 end
 
 
@@ -1768,6 +1829,344 @@ function Window:BindInput()
 			if Keybind.Value == Input.KeyCode then
 				Keybind:Released()
 			end
+		end
+	end)
+end
+
+
+-- Gamepad
+
+local GamepadDirections = {
+	[Enum.KeyCode.DPadLeft] = Vector2.new(-1, 0),
+	[Enum.KeyCode.DPadRight] = Vector2.new(1, 0),
+	[Enum.KeyCode.DPadUp] = Vector2.new(0, -1),
+	[Enum.KeyCode.DPadDown] = Vector2.new(0, 1)
+}
+
+
+local function IsGamepad(InputType: Enum.UserInputType): boolean
+	return InputType.Name:sub(1, 7) == 'Gamepad'
+end
+
+
+-- Visible all the way up to Root
+local function IsShown(Object: Instance, Root: Instance): boolean
+	local Current = Object
+
+	while Current and Current ~= Root do
+		if Current:IsA('GuiObject') and not Current.Visible then return false end
+		Current = Current.Parent
+	end
+
+	return Current == Root
+end
+
+
+function Window:BuildGamepad()
+	local Pad = Config.Gamepad
+	if not Pad.Enabled then return end
+
+	-- Drawn around whatever the gamepad has selected
+	self.SelectionHighlight = Create('Frame', {
+		Name = 'Selection',
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1
+	}, {
+		Corner(UDim.new(0, 5)),
+		Stroke(0, Theme.Accent, Pad.Outline)
+	})
+
+	-- Selection moves around inside the window and never wanders off it
+	self.Main.SelectionGroup = true
+	self.Main.SelectionBehaviorUp = Enum.SelectionBehavior.Stop
+	self.Main.SelectionBehaviorDown = Enum.SelectionBehavior.Stop
+	self.Main.SelectionBehaviorLeft = Enum.SelectionBehavior.Stop
+	self.Main.SelectionBehaviorRight = Enum.SelectionBehavior.Stop
+
+	self:Connect(GuiService:GetPropertyChangedSignal('SelectedObject'), function()
+		self:SelectionChanged()
+	end)
+
+	self:Connect(UserInputService.InputBegan, function(Input: InputObject)
+		if IsGamepad(Input.UserInputType) then
+			self:GamepadPressed(Input.KeyCode)
+		end
+	end)
+
+	self:Connect(UserInputService.InputEnded, function(Input: InputObject)
+		if GamepadDirections[Input.KeyCode] then
+			self.HeldAdjust = nil
+		end
+	end)
+
+	-- The stick adjusts like the d-pad once it's pushed past the deadzone
+	self:Connect(UserInputService.InputChanged, function(Input: InputObject)
+		if Input.KeyCode ~= Enum.KeyCode.Thumbstick1 then return end
+
+		local Stick = Input.Position
+		local Direction = nil
+
+		if math.abs(Stick.X) >= Pad.StickDeadzone and math.abs(Stick.X) >= math.abs(Stick.Y) then
+			Direction = Vector2.new(math.sign(Stick.X), 0)
+		elseif math.abs(Stick.Y) >= Pad.StickDeadzone then
+			Direction = Vector2.new(0, -math.sign(Stick.Y))
+		end
+
+		if Direction == self.StickDirection then return end
+
+		self.StickDirection = Direction
+		self.HeldAdjust = nil
+
+		if Direction and self.Main.Visible then
+			self:StartAdjust(self:GetSelected(), Direction)
+		end
+	end)
+end
+
+
+function Window:UsingGamepad(): boolean
+	return Config.Gamepad.Enabled and IsGamepad(UserInputService:GetLastInputType())
+end
+
+
+function Window:GetSelected(): GuiObject?
+	local Selected = GuiService.SelectedObject
+
+	if Selected and Selected:IsDescendantOf(self.Gui) then
+		return Selected
+	end
+
+	return nil
+end
+
+
+function Window:ClearSelection()
+	if self:GetSelected() then
+		GuiService.SelectedObject = nil
+	end
+end
+
+
+-- The top control on the open tab, or the tab's own button when it has none
+function Window:SelectFirst()
+	if not self:UsingGamepad() or not self.Main.Visible or not self.ActiveTab then return end
+
+	local Content = self.ActiveTab.Content
+	local Best = nil
+
+	for _, Object in Content:GetDescendants() do
+		if not Object:IsA('GuiButton') and not Object:IsA('TextBox') then continue end
+		if not Object.Selectable or not IsShown(Object, Content) then continue end
+
+		if not Best or Object.AbsolutePosition.Y < Best.AbsolutePosition.Y then
+			Best = Object
+		end
+	end
+
+	GuiService.SelectedObject = Best or self.ActiveTab.Button
+end
+
+
+-- The element whose row holds Object
+function Window:ElementFrom(Object: Instance): any
+	local Current = Object
+
+	while Current and Current ~= self.Gui do
+		local Owner = self.RowOwners[Current]
+		if Owner then return Owner end
+
+		Current = Current.Parent
+	end
+
+	return nil
+end
+
+
+function Window:SelectionChanged()
+	local Selected = self:GetSelected()
+
+	if Selected then
+		self.LastSelected = Selected
+
+		if not Selected.SelectionImageObject then
+			Selected.SelectionImageObject = self.SelectionHighlight
+		end
+
+		-- Not in the window, so theme changes don't reach it
+		self.SelectionHighlight.UIStroke.Color = Theme.Accent
+		self:UpdateAdjustEdges(Selected)
+	else
+		self.DeselectedAt = os.clock()
+	end
+
+	local Owner = Selected and self:ElementFrom(Selected)
+	if Owner == self.SelectedElement then return end
+
+	local Previous = self.SelectedElement
+	self.SelectedElement = Owner
+
+	if Previous then
+		Previous.GamepadSelected = false
+		Previous:RenderReset()
+	end
+
+	if Owner then
+		Owner.GamepadSelected = true
+		Owner:RenderReset()
+	end
+end
+
+
+function Window:GamepadPressed(KeyCode: Enum.KeyCode)
+	local Pad = Config.Gamepad
+	if self.Loading or self.Destroyed then return end
+
+	if KeyCode == Pad.ToggleKey then
+		if self.Main.Visible and not self:GetSelected() then
+			self:SelectFirst()
+		else
+			self:Toggle()
+		end
+
+		return
+	end
+
+	if not self.Main.Visible then return end
+
+	-- Binds are keyboard keys, so B just cancels
+	if self.ListeningKeybind then
+		if KeyCode == Pad.BackKey then
+			self.ListeningKeybind:StopListening()
+		end
+
+		return
+	end
+
+	if KeyCode == Pad.BackKey then
+		self:GamepadBack()
+		return
+	end
+
+	-- Everything else only while something in the window is selected, so the game keeps its buttons
+	local Selected = self:GetSelected()
+	if not Selected then return end
+
+	if KeyCode == Pad.PreviousTab or KeyCode == Pad.NextTab then
+		self:CycleTab(KeyCode == Pad.NextTab and 1 or -1)
+	elseif KeyCode == Pad.ResetKey then
+		local Owner = self:ElementFrom(Selected)
+
+		if Owner and Owner.Reset then
+			Owner:Reset()
+		end
+	elseif GamepadDirections[KeyCode] then
+		self:StartAdjust(Selected, GamepadDirections[KeyCode])
+	end
+end
+
+
+-- B closes an open list or picker and goes back to its row; otherwise it closes the window
+function Window:GamepadBack()
+	-- Roblox can drop the selection on B before this runs, so a moment ago still counts
+	if not self:GetSelected() and os.clock() - self.DeselectedAt > 0.2 then return end
+
+	local Owner = self.LastSelected and self:ElementFrom(self.LastSelected)
+	local Addon = Owner and Owner.ColorAddon
+	local Opened = nil
+
+	if Addon and Addon.Open then
+		Opened = Addon
+	elseif Owner and Owner.Open and Owner.SetOpen then
+		Opened = Owner
+	end
+
+	if not Opened then
+		self:Toggle(false)
+		return
+	end
+
+	Opened:SetOpen(false)
+	GuiService.SelectedObject = if Opened == Addon then Addon.Swatch else Owner.Row
+end
+
+
+-- L1 and R1 move through the tabs in sidebar order
+function Window:CycleTab(Step: number)
+	local Ordered = table.clone(self.Tabs)
+
+	table.sort(Ordered, function(A, B)
+		return A.Button.LayoutOrder < B.Button.LayoutOrder
+	end)
+
+	local Index = table.find(Ordered, self.ActiveTab) or 1
+	local Next = Ordered[(Index - 1 + Step) % #Ordered + 1]
+	if not Next or Next == self.ActiveTab then return end
+
+	Next:Select()
+
+	task.defer(function()
+		self:SelectFirst()
+	end)
+end
+
+
+-- Position gives where the control sits from 0 to 1 on each axis it moves along (nil for one it doesn't)
+function Window:Adjustable(Object: GuiObject, Position: () -> (number?, number?), Adjust: (Direction: Vector2, Repeats: number) -> ())
+	self.Adjusters[Object] = {
+		Position = Position,
+		Adjust = Adjust
+	}
+end
+
+
+-- The d-pad adjusts the control until it reaches an end, then moves on like normal
+function Window:UpdateAdjustEdges(Object: GuiObject)
+	local Adjuster = self.Adjusters[Object]
+	if not Adjuster then return end
+
+	local X, Y = Adjuster.Position()
+
+	local function Behaviour(Value: number?, End: number): Enum.SelectionBehavior
+		if Value == nil or math.abs(Value - End) < 0.001 then
+			return Enum.SelectionBehavior.Escape
+		end
+
+		return Enum.SelectionBehavior.Stop
+	end
+
+	Object.SelectionBehaviorLeft = Behaviour(X, 0)
+	Object.SelectionBehaviorRight = Behaviour(X, 1)
+	Object.SelectionBehaviorUp = Behaviour(Y, 0)
+	Object.SelectionBehaviorDown = Behaviour(Y, 1)
+end
+
+
+-- One step now, then repeats while the direction is held
+function Window:StartAdjust(Object: GuiObject?, Direction: Vector2)
+	local Adjuster = Object and self.Adjusters[Object]
+	if not Adjuster then return end
+
+	-- Only along the axes it moves on; the others are normal navigation
+	local X, Y = Adjuster.Position()
+	if Direction.X ~= 0 and X == nil then return end
+	if Direction.Y ~= 0 and Y == nil then return end
+
+	local Pad = Config.Gamepad
+	local Held = {}
+	self.HeldAdjust = Held
+
+	Adjuster.Adjust(Direction, 1)
+	self:UpdateAdjustEdges(Object)
+
+	task.delay(Pad.RepeatDelay, function()
+		local Repeats = 1
+
+		while self.HeldAdjust == Held and GuiService.SelectedObject == Object and not self.Destroyed do
+			Repeats += 1
+			Adjuster.Adjust(Direction, Repeats)
+			self:UpdateAdjustEdges(Object)
+
+			task.wait(Pad.RepeatRate)
 		end
 	end)
 end
@@ -2416,6 +2815,7 @@ function Tab:Init()
 	self.Content = Create('ScrollingFrame', {
 		Name = 'Content',
 		Position = UDim2.fromScale(0.04, 0.04),
+		Selectable = false,
 		Size = UDim2.fromScale(0.92, 0.96),
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
@@ -2615,6 +3015,32 @@ local Element = {}
 Element.__index = Element
 
 
+local function CloneValue(Value: any): any
+	return if type(Value) == 'table' then table.clone(Value) else Value
+end
+
+
+-- Multi-select tables match whatever their order; colours match to the hex digit
+local function SameValue(A: any, B: any): boolean
+	if type(A) == 'table' or type(B) == 'table' then
+		local First, Second = A or {}, B or {}
+		if type(First) ~= 'table' or type(Second) ~= 'table' or #First ~= #Second then return false end
+
+		for _, Value in First do
+			if not table.find(Second, Value) then return false end
+		end
+
+		return true
+	end
+
+	if typeof(A) == 'Color3' and typeof(B) == 'Color3' then
+		return A:ToHex() == B:ToHex()
+	end
+
+	return A == B
+end
+
+
 local function NewElement(Owner: any, Class: any, Options: { [string]: any }, Settings: { [string]: any }?)
 	local Layout = Settings or {}
 	local Described = Options.Description ~= ''
@@ -2626,6 +3052,12 @@ local function NewElement(Owner: any, Class: any, Options: { [string]: any }, Se
 		Name = Options.Name,
 		Callback = Options.Callback,
 		Flag = Options.Flag,
+
+		-- What the reset icon puts back; ResetTo overrides it and Resettable = false turns it off
+		Default = CloneValue(if Options.ResetTo ~= nil then Options.ResetTo else Options.Default),
+		NoReset = Options.Resettable == false,
+		RowHovered = false,
+		GamepadSelected = false,
 
 		-- Controls are sized off the header height, so taller rows shrink them back to the same pixel size
 		Unit = Described and 7.5 / 10.5 or 1,
@@ -2704,6 +3136,19 @@ local function NewElement(Owner: any, Class: any, Options: { [string]: any }, Se
 	-- Rows added to a folded section start hidden
 	self.Row.Visible = not Owner.Folded
 	self.Row.Parent = Owner.Tab.Content
+	self.Window.RowOwners[self.Row] = self
+
+	if self:CanReset() then
+		self:Connect(self.Row.MouseEnter, function()
+			self.RowHovered = true
+			self:RenderReset()
+		end)
+
+		self:Connect(self.Row.MouseLeave, function()
+			self.RowHovered = false
+			self:RenderReset()
+		end)
+	end
 
 	if self.Flag then
 		self.Window:RegisterFlag(self)
@@ -2782,6 +3227,39 @@ function Element:SetLocked(Locked: boolean, Reason: string?)
 	self.LockCover.Visible = Locked
 	self.LockIcon.Visible = Locked
 	self:PlaceLockIcon()
+	self:RenderReset()
+
+	-- Deferred so controls built after the lock are covered too
+	task.defer(function()
+		if self.Row and self.Locked == Locked then
+			self:LockSelection(Locked)
+		end
+	end)
+end
+
+
+-- A gamepad selects the cover of a locked row instead of its controls, so pressing A explains why
+function Element:LockSelection(Locked: boolean)
+	local Objects = self.Row:GetDescendants()
+	table.insert(Objects, self.Row)
+
+	for _, Object in Objects do
+		if Object == self.LockCover then continue end
+		if not Object:IsA('GuiButton') and not Object:IsA('TextBox') then continue end
+
+		if Locked then
+			if Object:GetAttribute('Selectable') == nil then
+				Object:SetAttribute('Selectable', Object.Selectable)
+			end
+
+			Object.Selectable = false
+		elseif Object:GetAttribute('Selectable') ~= nil then
+			Object.Selectable = Object:GetAttribute('Selectable')
+			Object:SetAttribute('Selectable', nil)
+		end
+	end
+
+	self.LockCover.Selectable = Locked
 end
 
 
@@ -2791,6 +3269,7 @@ function Element:BuildLock()
 	self.LockCover = Clickable({
 		Name = 'Lock',
 		Size = UDim2.fromScale(1, 1),
+		Selectable = false,
 		BackgroundColor3 = Theme.Surface,
 		BackgroundTransparency = Config.Locked.Dim,
 		ZIndex = 10,
@@ -2834,6 +3313,88 @@ function Element:PlaceLockIcon()
 
 	self.LockIcon.Position = UDim2.new(
 		Title.Position.X.Scale, Title.TextBounds.X + 6,
+		Title.Position.Y.Scale, 0
+	)
+end
+
+
+-- Reset to default
+
+function Element:CanReset(): boolean
+	return Config.Reset.Enabled and self.Resets == true and not self.NoReset
+end
+
+
+function Element:IsChanged(): boolean
+	return not SameValue(self.Value, self.Default)
+end
+
+
+function Element:Reset()
+	if not self:CanReset() or self.Locked then return end
+	self:Set(CloneValue(self.Default))
+end
+
+
+-- Shown while the value isn't the default and the row is hovered or selected; touch screens can't hover, so they always show it
+function Element:RenderReset()
+	if not self.Row or not self:CanReset() then return end
+
+	local Touch = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+	local Show = not self.Locked and (self.RowHovered or self.GamepadSelected or Touch) and self:IsChanged()
+
+	if Show and not self.ResetButton then
+		self:BuildReset()
+	end
+
+	if not self.ResetButton then return end
+
+	self.ResetButton.Visible = Show
+
+	if Show then
+		self:PlaceReset()
+	end
+end
+
+
+function Element:BuildReset()
+	self.ResetButton = Clickable({
+		Name = 'Reset',
+		AnchorPoint = Vector2.new(0, 0.5),
+		Size = UDim2.fromScale(1, 0.4 * self.Unit),
+		BackgroundTransparency = 1,
+		Selectable = false,
+		ZIndex = 5,
+		Parent = self.Header
+	}, { Aspect(1, Enum.DominantAxis.Height) })
+
+	self.ResetIcon = Lucide(Config.Reset.Icon, Theme.TextMuted)
+	self.ResetIcon.AnchorPoint = Vector2.new(0.5, 0.5)
+	self.ResetIcon.Position = UDim2.fromScale(0.5, 0.5)
+	self.ResetIcon.Size = UDim2.fromScale(1, 0.8)
+	self.ResetIcon.ZIndex = 5
+	self.ResetIcon.Parent = self.ResetButton
+
+	self.Window:Hover(self.ResetButton, self.ResetIcon, { ImageColor3 = Theme.TextMuted }, { ImageColor3 = Theme.Text })
+
+	self:Connect(self.ResetButton.MouseButton1Click, function()
+		self:Reset()
+	end)
+
+	-- Follows the end of the title
+	self:Connect(self.Title:GetPropertyChangedSignal('TextBounds'), function()
+		if self.ResetButton.Visible then
+			self:PlaceReset()
+		end
+	end)
+end
+
+
+function Element:PlaceReset()
+	local Title = self.Title
+
+	self.ResetButton.Position = UDim2.new(
+		Title.Position.X.Scale, Title.TextBounds.X + 4,
 		Title.Position.Y.Scale, 0
 	)
 end
@@ -3043,6 +3604,7 @@ end
 -- Toggle
 
 local ToggleElement = ElementClass()
+ToggleElement.Resets = true
 
 
 function Section:Toggle(Options: { [string]: any }?)
@@ -3104,6 +3666,8 @@ function ToggleElement:Render(Instant: boolean?)
 		Tween(self.Switch, SwitchGoal)
 		Tween(self.Knob, KnobGoal)
 	end
+
+	self:RenderReset()
 end
 
 
@@ -3127,6 +3691,7 @@ end
 -- Keybind
 
 local KeybindElement = ElementClass()
+KeybindElement.Resets = true
 
 
 function Section:Keybind(Options: { [string]: any }?)
@@ -3190,6 +3755,7 @@ function KeybindElement:Render()
 	self.KeyLabel.Text = Text
 	self.KeyLabel.TextColor3 = if Dim then Theme.TextMuted else Theme.Text
 	self.BoxAspect.AspectRatio = math.max(1.7, TextRatio(Text, self.KeyLabel.FontFace) * 0.5 / 0.8 + 0.6)
+	self:RenderReset()
 end
 
 
@@ -3319,6 +3885,7 @@ end
 -- Text box
 
 local TextBoxElement = ElementClass()
+TextBoxElement.Resets = true
 
 
 function Section:TextBox(Options: { [string]: any }?)
@@ -3378,6 +3945,7 @@ function Section:TextBox(Options: { [string]: any }?)
 		Tween(Object.FieldStroke, { Transparency = 0.9 })
 
 		Object.Value = Object.Input.Text
+		Object:RenderReset()
 		Object:Fire(Object.Value, EnterPressed)
 	end)
 
@@ -3388,6 +3956,7 @@ end
 function TextBoxElement:Set(Text: string, Silent: boolean?)
 	self.Value = Text
 	self.Input.Text = Text
+	self:RenderReset()
 
 	if not Silent then
 		self:Fire(Text, false)
@@ -3398,6 +3967,7 @@ end
 -- Slider
 
 local SliderElement = ElementClass()
+SliderElement.Resets = true
 
 
 function Section:Slider(Options: { [string]: any }?)
@@ -3443,6 +4013,7 @@ function Section:Slider(Options: { [string]: any }?)
 		Name = 'Value',
 		BackgroundTransparency = 1,
 		TextScaled = true,
+		Selectable = false, -- a gamepad moves the slider with the d-pad instead
 		TextColor3 = Theme.Text,
 		TextXAlignment = Enum.TextXAlignment.Right,
 		FontFace = GetFont(nil, Theme.Mono),
@@ -3508,6 +4079,9 @@ function Section:Slider(Options: { [string]: any }?)
 		Parent = Object.Header
 	})
 
+	-- Held here because the gamepad adjusters are keyed weakly
+	Object.Hitbox = Hitbox
+
 	local Owner = self.Window
 	local Box = Object.ValueLabel
 
@@ -3553,7 +4127,34 @@ function Section:Slider(Options: { [string]: any }?)
 
 	Object:Set(Info.Default, true)
 
+	-- Compared after rounding to the increment, so an uneven default doesn't count as changed
+	if Info.ResetTo == nil then
+		Object.Default = Object.Value
+	end
+
+	Owner:Adjustable(Hitbox, function()
+		local Range = Object.Max - Object.Min
+		local Alpha = if Range > 0 then (Object.Value - Object.Min) / Range else 0
+
+		return Alpha, nil
+	end, function(Direction: Vector2, Repeats: number)
+		Object:Set(Object.Value + Direction.X * Object:GamepadStep(Repeats))
+	end)
+
 	return Object
+end
+
+
+-- One increment a press; held, it speeds up so the whole range takes about Config.Gamepad.SliderSteps
+function SliderElement:GamepadStep(Repeats: number): number
+	local Range = self.Max - self.Min
+	local Step = if self.Increment > 0 then self.Increment else Range / 100
+
+	if Repeats <= Config.Gamepad.FastAfter then
+		return Step
+	end
+
+	return math.max(Step, Range / Config.Gamepad.SliderSteps)
 end
 
 
@@ -3615,6 +4216,7 @@ function SliderElement:Set(Value: number, Silent: boolean?)
 
 	if Value == self.Value then return end
 	self.Value = Value
+	self:RenderReset()
 
 	if not Silent then
 		self:Fire(Value)
@@ -3625,6 +4227,7 @@ end
 -- Dropdown
 
 local DropdownElement = ElementClass()
+DropdownElement.Resets = true
 
 
 function Section:Dropdown(Options: { [string]: any }?)
@@ -3694,6 +4297,7 @@ function Section:Dropdown(Options: { [string]: any }?)
 	-- A button so clicks inside the list don't reach the row and close it
 	Object.List = Clickable({
 		Name = 'List',
+		Selectable = false,
 		LayoutOrder = 2,
 		Size = UDim2.fromScale(0.92, 0),
 		BackgroundColor3 = Theme.Background,
@@ -3708,6 +4312,7 @@ function Section:Dropdown(Options: { [string]: any }?)
 
 	Object.ItemHolder = Create('ScrollingFrame', {
 		Name = 'Items',
+		Selectable = false,
 		Size = UDim2.fromScale(1, 1),
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
@@ -4078,6 +4683,8 @@ function DropdownElement:Render()
 			Check.Visible = Selected
 		end
 	end
+
+	self:RenderReset()
 end
 
 
@@ -4122,6 +4729,7 @@ end
 -- Colour picker
 
 local ColorPickerElement = ElementClass()
+ColorPickerElement.Resets = true
 
 
 function Section:ColorPicker(Options: { [string]: any }?)
@@ -4129,10 +4737,12 @@ function Section:ColorPicker(Options: { [string]: any }?)
 		Name = 'Colour Picker',
 		Description = '',
 		Default = Color3.fromRGB(91, 140, 255)
+		-- Transparency = 0, -- set it to add a transparency bar; the callback then gets (Colour, Transparency)
 	}, Options)
 
 	local Object = NewElement(self, ColorPickerElement, Info, { Clickable = true })
-	Object:Build(Info.Default)
+	Object.DefaultTransparency = Info.Transparency
+	Object:Build(Info.Default, Info.Transparency)
 
 	Object:Connect(Object.Row.MouseButton1Click, function()
 		Object:SetOpen(not Object.Open)
@@ -4143,15 +4753,20 @@ end
 
 
 -- Builds the swatch and picker panel into the element's row; toggles reuse it for their colour add-on
-function ColorPickerElement:Build(Default: Color3)
+function ColorPickerElement:Build(Default: Color3, Transparency: number?)
 	local Object = self
 
 	Object.Row.ClipsDescendants = true
 	Object.Open = false
 	Object.Hue, Object.Saturation, Object.Brightness = Default:ToHSV()
 
+	-- A number adds the transparency bar
+	Object.Alpha = type(Transparency) == 'number'
+	Object.Transparency = if Object.Alpha then math.clamp(Transparency :: number, 0, 1) else 0
+
 	Object.Swatch = Clickable({
 		Name = 'Swatch',
+		Selectable = false, -- the row opens it
 		AnchorPoint = Vector2.new(1, 0.5),
 		Position = UDim2.fromScale(0.96, 0.5),
 		Size = UDim2.fromScale(1, 0.5 * Object.Unit),
@@ -4165,6 +4780,7 @@ function ColorPickerElement:Build(Default: Color3)
 
 	local Panel = Clickable({
 		Name = 'Panel',
+		Selectable = false,
 		LayoutOrder = 2,
 		Size = UDim2.fromScale(1, 0),
 		BackgroundTransparency = 1,
@@ -4184,7 +4800,7 @@ function ColorPickerElement:Build(Default: Color3)
 
 	Object.SatVal = Clickable({
 		Name = 'SatVal',
-		Size = UDim2.fromScale(0.6, 1),
+		Size = UDim2.fromScale(Object.Alpha and 0.52 or 0.6, 1),
 		BorderSizePixel = 0,
 		Parent = Panel
 	}, {
@@ -4237,7 +4853,7 @@ function ColorPickerElement:Build(Default: Color3)
 
 	Object.HueBar = Clickable({
 		Name = 'Hue',
-		Position = UDim2.fromScale(0.64, 0),
+		Position = UDim2.fromScale(Object.Alpha and 0.56 or 0.64, 0),
 		Size = UDim2.fromScale(0.04, 1),
 		BackgroundColor3 = Color3.new(1, 1, 1),
 		BorderSizePixel = 0,
@@ -4261,6 +4877,46 @@ function ColorPickerElement:Build(Default: Color3)
 		Corner(),
 		Stroke(0.3, Theme.Background)
 	})
+
+	if Object.Alpha then
+		-- The colour fading out from top to bottom
+		Object.AlphaBar = Clickable({
+			Name = 'Transparency',
+			Position = UDim2.fromScale(0.64, 0),
+			Size = UDim2.fromScale(0.04, 1),
+			BackgroundColor3 = Theme.SurfaceHover,
+			BorderSizePixel = 0,
+			Parent = Panel
+		}, { Corner() })
+
+		Object.AlphaFill = Create('Frame', {
+			Name = 'Fill',
+			Size = UDim2.fromScale(1, 1),
+			BorderSizePixel = 0,
+			Parent = Object.AlphaBar
+		}, {
+			Corner(),
+			Create('UIGradient', {
+				Rotation = 90,
+				Transparency = NumberSequence.new(0, 1)
+			})
+		})
+
+		Object.AlphaFill:SetAttribute('Static', true)
+
+		Object.AlphaCursor = Create('Frame', {
+			Name = 'Cursor',
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			Size = UDim2.new(1.5, 0, 0, 5),
+			BackgroundColor3 = Color3.new(1, 1, 1),
+			BorderSizePixel = 0,
+			ZIndex = 2,
+			Parent = Object.AlphaBar
+		}, {
+			Corner(),
+			Stroke(0.3, Theme.Background)
+		})
+	end
 
 	Object.Preview = Create('Frame', {
 		Name = 'Preview',
@@ -4335,16 +4991,63 @@ function ColorPickerElement:Build(Default: Color3)
 		end)
 	end)
 
+	if Object.AlphaBar then
+		Object:Connect(Object.AlphaBar.InputBegan, function(Input: InputObject)
+			if not IsPress(Input) then return end
+
+			Object:AlphaFromInput(Input)
+			Owner:StartDrag(function(Current: InputObject)
+				Object:AlphaFromInput(Current)
+			end)
+		end)
+	end
+
+	-- Six digits, or eight with the opacity on the end when there's a transparency bar
 	Object:Connect(Object.HexBox.FocusLost, function()
 		local Text = Object.HexBox.Text:gsub('#', '')
-		local Ok, Colour = pcall(Color3.fromHex, Text)
+		local Ok, Colour = pcall(Color3.fromHex, Text:sub(1, 6))
+		local Opacity = Object.Alpha and #Text == 8 and tonumber(Text:sub(7, 8), 16)
 
-		if Ok and #Text == 6 then
+		if Ok and (#Text == 6 or Opacity) then
+			if Opacity then
+				Object.Transparency = 1 - Opacity / 255
+			end
+
 			Object:Set(Colour)
 		else
 			Object:Render()
 		end
 	end)
+
+	-- Gamepad: the d-pad moves the cursors
+	local Pad = Config.Gamepad
+
+	local function Step(Repeats: number): number
+		return if Repeats > Pad.FastAfter then Pad.FastColourStep else Pad.ColourStep
+	end
+
+	Owner:Adjustable(Object.SatVal, function()
+		return Object.Saturation, 1 - Object.Brightness
+	end, function(Direction: Vector2, Repeats: number)
+		Object.Saturation = math.clamp(Object.Saturation + Direction.X * Step(Repeats), 0, 1)
+		Object.Brightness = math.clamp(Object.Brightness - Direction.Y * Step(Repeats), 0, 1)
+		Object:Update()
+	end)
+
+	Owner:Adjustable(Object.HueBar, function()
+		return nil, Object.Hue
+	end, function(Direction: Vector2, Repeats: number)
+		Object.Hue = math.clamp(Object.Hue + Direction.Y * Step(Repeats), 0, 1)
+		Object:Update()
+	end)
+
+	if Object.AlphaBar then
+		Owner:Adjustable(Object.AlphaBar, function()
+			return nil, Object.Transparency
+		end, function(Direction: Vector2, Repeats: number)
+			Object:SetTransparency(Object.Transparency + Direction.Y * Step(Repeats))
+		end)
+	end
 
 	Object:Render()
 end
@@ -4381,6 +5084,14 @@ function ColorPickerElement:SatValFromInput(Input: InputObject)
 end
 
 
+function ColorPickerElement:AlphaFromInput(Input: InputObject)
+	local Bar = self.AlphaBar
+	local Y = math.clamp((Input.Position.Y - Bar.AbsolutePosition.Y) / math.max(Bar.AbsoluteSize.Y, 1), 0, 1)
+
+	self:SetTransparency(Y)
+end
+
+
 function ColorPickerElement:HueFromInput(Input: InputObject)
 	local Bar = self.HueBar
 	local Y = math.clamp((Input.Position.Y - Bar.AbsolutePosition.Y) / math.max(Bar.AbsoluteSize.Y, 1), 0, 1)
@@ -4407,6 +5118,27 @@ function ColorPickerElement:Render()
 		math.round(Colour.G * 255),
 		math.round(Colour.B * 255)
 	)
+
+	if self.Alpha then
+		self.AlphaFill.BackgroundColor3 = Colour
+		self.AlphaCursor.Position = UDim2.fromScale(0.5, self.Transparency)
+
+		self.Swatch.BackgroundTransparency = self.Transparency
+		self.Preview.BackgroundTransparency = self.Transparency
+		self.HexBox.Text ..= ('%02X'):format(math.round((1 - self.Transparency) * 255))
+	end
+
+	self:RenderReset()
+end
+
+
+-- With a transparency bar the callback gets the transparency too
+function ColorPickerElement:FireValue()
+	if self.Alpha then
+		self:Fire(self.Value, self.Transparency)
+	else
+		self:Fire(self.Value)
+	end
 end
 
 
@@ -4415,7 +5147,7 @@ function ColorPickerElement:Update()
 	self:Render()
 
 	if self.Value ~= Previous then
-		self:Fire(self.Value)
+		self:FireValue()
 	end
 end
 
@@ -4425,8 +5157,42 @@ function ColorPickerElement:Set(Colour: Color3, Silent: boolean?)
 	self:Render()
 
 	if not Silent then
-		self:Fire(self.Value)
+		self:FireValue()
 	end
+end
+
+
+-- 0 is solid, 1 is invisible; only for pickers made with a Transparency
+function ColorPickerElement:SetTransparency(Value: number, Silent: boolean?)
+	if not self.Alpha then return end
+
+	Value = math.clamp(Value, 0, 1)
+	if Value == self.Transparency then return end
+
+	self.Transparency = Value
+	self:Render()
+
+	if not Silent then
+		self:FireValue()
+	end
+end
+
+
+function ColorPickerElement:IsChanged(): boolean
+	if not SameValue(self.Value, self.Default) then return true end
+
+	return self.Alpha and math.abs(self.Transparency - (self.DefaultTransparency or 0)) > 0.002
+end
+
+
+function ColorPickerElement:Reset()
+	if not self:CanReset() or self.Locked then return end
+
+	if self.Alpha then
+		self.Transparency = math.clamp(self.DefaultTransparency or 0, 0, 1)
+	end
+
+	self:Set(self.Default)
 end
 
 
@@ -6094,17 +6860,29 @@ function KeybindElement:LoadSave(Name: string)
 end
 
 
+-- Eight digits with the opacity on the end when there's a transparency bar
 function ColorPickerElement:GetSave(): string
-	return self.Value:ToHex()
+	if not self.Alpha then
+		return self.Value:ToHex()
+	end
+
+	return self.Value:ToHex() .. ('%02x'):format(math.round((1 - self.Transparency) * 255))
 end
 
 
 function ColorPickerElement:LoadSave(Hex: string)
-	local Ok, Colour = pcall(Color3.fromHex, Hex)
+	if type(Hex) ~= 'string' then return end
 
-	if Ok then
-		self:Set(Colour)
+	local Ok, Colour = pcall(Color3.fromHex, Hex:sub(1, 6))
+	if not Ok then return end
+
+	local Opacity = #Hex == 8 and tonumber(Hex:sub(7, 8), 16)
+
+	if self.Alpha and Opacity then
+		self.Transparency = 1 - Opacity / 255
 	end
+
+	self:Set(Colour)
 end
 
 
@@ -6268,6 +7046,7 @@ end
 -- Choice (pill buttons)
 
 local ChoiceElement = ElementClass()
+ChoiceElement.Resets = true
 
 
 function Section:Choice(Options: { [string]: any }?)
@@ -6394,6 +7173,8 @@ function ChoiceElement:Render()
 		Pill.Label.TextColor3 = Selected and Theme.Text or Theme.TextMuted
 		Pill.Label.FontFace = GetFont(Selected and Enum.FontWeight.Medium or Enum.FontWeight.Regular)
 	end
+
+	self:RenderReset()
 end
 
 
@@ -6591,6 +7372,7 @@ function Section:ConfigList(Options: { [string]: any }?)
 
 	Object.Scroll = Create('ScrollingFrame', {
 		Name = 'Items',
+		Selectable = false,
 		Size = UDim2.fromScale(1, 1),
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
@@ -6841,6 +7623,7 @@ function Window:BuildSettingsTab()
 
 	local Settings = self.Settings
 	local Controls = self.SettingsControls
+	local Defaults = self:DefaultSettings()
 	local Swatches = {}
 
 	for Name, Palette in Themes do
@@ -6855,6 +7638,7 @@ function Window:BuildSettingsTab()
 		Options = ThemeOrder,
 		Swatches = Swatches,
 		Default = Settings.Theme,
+		ResetTo = Defaults.Theme,
 		Callback = function(Name: string)
 			self:SetTheme(Name)
 		end
@@ -6864,6 +7648,7 @@ function Window:BuildSettingsTab()
 		Name = 'Accent Colour',
 		Description = 'Used for highlights, toggles and sliders.',
 		Default = self:GetPalette().Accent,
+		Resettable = false, -- follows the theme
 		Callback = function(Colour: Color3)
 			self:SetAccent(Colour)
 		end
@@ -6877,6 +7662,7 @@ function Window:BuildSettingsTab()
 		Increment = Config.Settings.ScaleStep,
 		Suffix = '%',
 		Default = Settings.Scale,
+		ResetTo = Defaults.Scale,
 		Callback = function(Value: number)
 			self:QueueScale(Value)
 		end
@@ -6890,6 +7676,7 @@ function Window:BuildSettingsTab()
 		Increment = Config.Settings.TransparencyStep,
 		Suffix = '%',
 		Default = Settings.Transparency,
+		ResetTo = Defaults.Transparency,
 		Callback = function(Value: number)
 			self:SetTransparency(Value)
 		end
@@ -6899,6 +7686,7 @@ function Window:BuildSettingsTab()
 		Name = 'Animated Background',
 		Description = 'Plexus effect in the window and on the loading screen.',
 		Default = Settings.AnimatedBackground,
+		ResetTo = Defaults.AnimatedBackground,
 		Callback = function(Value: boolean)
 			self.Settings.AnimatedBackground = Value
 			self:RenderBackground()
@@ -6914,6 +7702,7 @@ function Window:BuildSettingsTab()
 		Increment = Config.Settings.PlexusFpsStep,
 		Suffix = ' fps',
 		Default = Settings.PlexusFps,
+		ResetTo = Defaults.PlexusFps,
 		Callback = function(Value: number)
 			self:SetPlexusFps(Value)
 		end
@@ -6925,6 +7714,7 @@ function Window:BuildSettingsTab()
 		Name = 'Toggle UI',
 		Description = ('Show or hide %s.'):format(self.Name),
 		Default = self.Key,
+		ResetTo = self.Info.Key,
 		Changed = function(KeyCode: Enum.KeyCode?)
 			self:SetKey(KeyCode)
 		end
@@ -6935,6 +7725,7 @@ function Window:BuildSettingsTab()
 			Name = 'Mobile Button',
 			Description = 'An on-screen button to show or hide the UI.',
 			Default = Settings.MobileButton,
+			ResetTo = Defaults.MobileButton,
 			Callback = function(Value: boolean)
 				self:SetMobileButton(Value)
 			end
@@ -6945,6 +7736,7 @@ function Window:BuildSettingsTab()
 		Name = 'Show Ping & FPS',
 		Description = 'Show the stats bar on screen.',
 		Default = Settings.ShowStats,
+		ResetTo = Defaults.ShowStats,
 		Callback = function(Value: boolean)
 			self:SetStatsVisible(Value)
 		end
@@ -6955,6 +7747,7 @@ function Window:BuildSettingsTab()
 		Description = 'Where the stats bar sits.',
 		Options = { StatsPositionNames.TopRight, StatsPositionNames.TopLeft, StatsPositionNames.TopCentre },
 		Default = StatsPositionNames[Settings.StatsPosition],
+		ResetTo = StatsPositionNames[Defaults.StatsPosition],
 		Callback = function(Name: string)
 			self:SetStatsPosition(StatsPositionFromName(Name))
 		end
@@ -6965,6 +7758,7 @@ function Window:BuildSettingsTab()
 		Description = 'Where pop-ups appear on screen.',
 		Options = PositionOptions({ 'BottomRight', 'TopRight', 'BottomLeft', 'TopLeft' }),
 		Default = PositionNames[Settings.NotificationPosition],
+		ResetTo = PositionNames[Defaults.NotificationPosition],
 		Callback = function(Name: string)
 			self:SetNotificationPosition(PositionFromName(Name))
 		end
@@ -6978,6 +7772,7 @@ function Window:BuildSettingsTab()
 			Description = 'Where the command bar opens.',
 			Options = PositionOptions({ 'BottomLeft', 'BottomRight', 'TopLeft', 'TopRight' }),
 			Default = PositionNames[Settings.CommandPosition],
+			ResetTo = PositionNames[Defaults.CommandPosition],
 			Callback = function(Name: string)
 				local Position = PositionFromName(Name)
 
@@ -6991,6 +7786,7 @@ function Window:BuildSettingsTab()
 			Name = 'Close After Running',
 			Description = 'Hide the bar once a command is sent.',
 			Default = Settings.CloseAfterRunning,
+			ResetTo = Defaults.CloseAfterRunning,
 			Callback = function(Value: boolean)
 				self:SetCloseAfterRunning(Value)
 				self.Settings.CloseAfterRunning = Value
@@ -8378,6 +9174,7 @@ function ToggleElement:AddKeybind(Options: { [string]: any }?)
 		Mode = Info.Mode,
 		Listening = false,
 		Active = false,
+		NoReset = true,
 		Connections = {}
 	}, ToggleKeybind)
 
@@ -8484,14 +9281,16 @@ function ToggleElement:AddColorPicker(Options: { [string]: any }?)
 		Row = self.Row,
 		RowAspect = self.RowAspect,
 		Header = self.Header,
+		NoReset = true,
 		Connections = {}
 	}, ColorPickerElement)
 
-	Picker:Build(Info.Default)
+	Picker:Build(Info.Default, Info.Transparency)
 
 	Picker.Swatch.LayoutOrder = 2
 	Picker.Swatch.Size = UDim2.fromScale(1, 0.96)
 	Picker.Swatch.Parent = Holder
+	Picker.Swatch.Selectable = true -- the row flips the toggle, so a gamepad opens the picker from here
 
 	self.ColorAddon = Picker
 
@@ -8527,6 +9326,7 @@ function Window:BuildMobileButton()
 
 	local Button = Clickable({
 		Name = 'MobileButton',
+		Selectable = false,
 		AnchorPoint = Vector2.new(0.5, 0),
 		Size = UDim2.fromScale(1, Mobile.Height),
 		BackgroundColor3 = Theme.Surface,
