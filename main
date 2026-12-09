@@ -232,7 +232,11 @@ local Config = {
 		RowAspect = 8.5,
 		Padding = 6,
 		SelfTag = 'You',
-		EmptyText = 'No other players in the server.'
+		EmptyText = 'No other players in the server.',
+
+		Search = true, -- a search box above the list; a list can turn it off with Search = false
+		SearchAspect = 13, -- search box height, as row width / height
+		NoResultsText = 'No players match your search.'
 	},
 
 	Sections = {
@@ -7889,6 +7893,7 @@ function Section:PlayerList(Options: { [string]: any }?)
 	local Info = UI:Validate({
 		ShowSelf = Config.PlayerList.ShowSelf,
 		Spectate = Config.PlayerList.Spectate,
+		Search = Config.PlayerList.Search,
 		Actions = {}
 	}, Options)
 
@@ -7905,6 +7910,7 @@ function PlayerList.new(Owner: any, Info: { [string]: any })
 		Window = Owner.Window,
 		ShowSelf = Info.ShowSelf,
 		CanSpectate = Info.Spectate,
+		Searchable = Info.Search == true,
 
 		-- Looked up on click, so callbacks can be swapped later
 		Actions = {},
@@ -7912,12 +7918,16 @@ function PlayerList.new(Owner: any, Info: { [string]: any })
 
 		Rows = {},
 		Count = 0,
+		Shown = 0,
 		Spectating = nil,
 		SpectateConnection = nil,
 
 		Container = nil,
 		Aspect = nil,
 		Empty = nil,
+		EmptyLabel = nil,
+		SearchField = nil,
+		SearchInput = nil,
 
 		Destroyed = false,
 		Connections = {}
@@ -7971,7 +7981,7 @@ function PlayerList:Init()
 		Stroke(0.95)
 	})
 
-	Label({
+	self.EmptyLabel = Label({
 		Name = 'Label',
 		Secondary = true,
 		Text = Config.PlayerList.EmptyText,
@@ -7981,6 +7991,10 @@ function PlayerList:Init()
 		Size = UDim2.fromScale(0.9, 0.26),
 		Parent = self.Empty
 	})
+
+	if self.Searchable then
+		self:BuildSearch()
+	end
 
 	-- Rows are a ratio of the width plus pixel padding, so re-fit when the width changes
 	self:Connect(self.Container:GetPropertyChangedSignal('AbsoluteSize'), function()
@@ -8024,12 +8038,89 @@ function PlayerList:Connect(Signal: RBXScriptSignal, Callback: (...any) -> ()): 
 end
 
 
+-- Same look as a dropdown's search box
+function PlayerList:BuildSearch()
+	self.SearchField = Create('Frame', {
+		Name = 'Search',
+		LayoutOrder = -1,
+		Size = UDim2.fromScale(1, 0),
+		BackgroundColor3 = Theme.SurfaceRaised,
+		BorderSizePixel = 0,
+		Parent = self.Container
+	}, {
+		RowAspect(Config.PlayerList.SearchAspect),
+		Corner(UDim.new(0, 5)),
+		Stroke(0.92)
+	})
+
+	local Icon = Lucide('search', Theme.TextMuted)
+	Icon.AnchorPoint = Vector2.new(0, 0.5)
+	Icon.Position = UDim2.fromScale(0.025, 0.5)
+	Icon.Size = UDim2.fromScale(1, 0.45)
+	Icon.Parent = self.SearchField
+
+	-- Fixed text size from the box height, so long searches clip instead of shrinking
+	self.SearchInput = Create('TextBox', {
+		Name = 'Input',
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.fromScale(0.07, 0.5),
+		Size = UDim2.fromScale(0.9, Config.SecondaryText.SearchHeight),
+		BackgroundTransparency = 1,
+		ClipsDescendants = true,
+		Text = '',
+		PlaceholderText = 'Search players...',
+		PlaceholderColor3 = Theme.TextDisabled,
+		TextColor3 = Theme.Text,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		ClearTextOnFocus = false,
+		FontFace = GetFont(),
+		Parent = self.SearchField
+	})
+
+	TextFromHeight(self, self.SearchInput, Config.SecondaryText.MinSize)
+
+	self:Connect(self.SearchInput:GetPropertyChangedSignal('Text'), function()
+		self:Filter()
+	end)
+end
+
+
+-- Shows the rows whose display name or username contains the search; a leading @ is ignored
+function PlayerList:Filter()
+	local Query = self.SearchInput and self.SearchInput.Text:lower():gsub('^@', '') or ''
+	local Shown = 0
+
+	for Player, Row in self.Rows do
+		local Match = Query == ''
+			or Player.DisplayName:lower():find(Query, 1, true) ~= nil
+			or Player.Name:lower():find(Query, 1, true) ~= nil
+
+		Row.Frame.Visible = Match
+
+		if Match then
+			Shown += 1
+		end
+	end
+
+	self.Shown = Shown
+	self.Empty.Visible = Shown == 0
+	self.EmptyLabel.Text = if self.Count > 0 then Config.PlayerList.NoResultsText else Config.PlayerList.EmptyText
+
+	self:Layout()
+end
+
+
 function PlayerList:Layout()
 	local Width = self.Container.AbsoluteSize.X
 	if Width <= 0 then return end
 
-	local Count = math.max(self.Count, 1)
-	local Height = Count * Width / Config.PlayerList.RowAspect + (Count - 1) * Config.PlayerList.Padding
+	local Padding = Config.PlayerList.Padding
+	local Count = math.max(self.Shown, 1)
+	local Height = Count * Width / Config.PlayerList.RowAspect + (Count - 1) * Padding
+
+	if self.SearchField then
+		Height += Width / Config.PlayerList.SearchAspect + Padding
+	end
 
 	self.Aspect.AspectRatio = Width / Height
 end
@@ -8065,8 +8156,7 @@ function PlayerList:Sort()
 	end
 
 	self.Count = #Rows
-	self.Empty.Visible = self.Count == 0
-	self:Layout()
+	self:Filter()
 end
 
 
