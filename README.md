@@ -123,11 +123,26 @@ All options use PascalCase. Every option is optional; anything you leave out use
 | `Name` | string | `'Graphite'` | Title shown in the top bar and on the loading screen. |
 | `Version` | string | `''` | Your script's version, shown next to the title, e.g. `'v1.0'`. |
 | `Key` | KeyCode | `RightShift` | Shows and hides the window. Players can change it in Settings. |
+| `TabLocation` | string | `'Side'` | `'Side'` puts the tabs in a sidebar, `'Top'` in a strip under the title bar. |
 | `LoadingScreen` | boolean | `true` | Shows the animated loading screen first. |
 | `LoadingTime` | number | `1.6` | Seconds the loading screen stays up. |
 | `Parent` | Instance | `PlayerGui` | Where the ScreenGui goes. |
 
 Graphite's own version is in `UI.Version` (for example `'1.0.0'`). It's printed to the output the first time a window is made, so bug reports can say which build they're on. Turn that off with `UI.Config.PrintVersion = false`.
+
+**Top tabs:** with `TabLocation = 'Top'` the tabs sit centred in a strip under the title bar, with your avatar and display name at the right end, and the pages are a centred column. When there are more tabs than fit, they line up from the left and the strip scrolls with the mouse wheel; switching tabs scrolls the open one into view. `Config.TopTabs` sets the strip height, page width, whether the profile shows and whether the tabs are centred.
+
+```lua
+local Window = UI:Create({
+	Name = 'My Game',
+	Version = 'v1.0',
+	TabLocation = 'Top'
+})
+```
+
+**Remembered between sessions:** the window reopens where it was last dragged and on the tab that was open last (by tab name, Settings included). Turn either off with `Config.RememberPosition` and `Config.RememberTab`.
+
+**Search:** type in the top-bar search box to find any element by name or description. Up and Down move through the results, Enter jumps to the highlighted one, and clicking the box on a minimised window opens it back up.
 
 ### Window methods
 
@@ -506,9 +521,9 @@ Main:ColorPicker({
 | `Default` | `Color3.fromRGB(91, 140, 255)` |
 | `Transparency` | none |
 
-Click the swatch to open a saturation/value square, a hue bar and a hex box.
+Click the swatch to open a saturation/value square, a hue bar, and hex and RGB boxes. Both boxes can be typed in: a hex code like `#FF5050`, or any three numbers from 0 to 255 like `255, 80, 80` or `255 80 80`. Anything else puts the old value back.
 
-**Transparency:** give `Transparency` a number from 0 (solid) to 1 (invisible) and the picker gets a transparency bar next to the hue bar. The callback then gets the transparency as well, the hex box shows eight digits (the last two are the opacity, as in `#FF5050BF`), and configs save both.
+**Transparency:** give `Transparency` a number from 0 (solid) to 1 (invisible) and the picker gets a transparency bar next to the hue bar, plus a third box where you can type the transparency as a percentage (0% solid, 100% invisible, like the Transparency slider in Settings). The callback then gets the transparency as well, the hex box shows eight digits (the last two are the opacity, as in `#FF5050BF`), and configs save both.
 
 ```lua
 Main:ColorPicker({
@@ -939,6 +954,10 @@ local Window = UI:Create({ Name = 'My Game' })
 | `IconsCache` | `'Icons.json'` | File (inside `Settings.Folder`) that keeps the icons in use. |
 | `ToggleKey` | `RightShift` | Default key to show and hide the window. |
 | `WindowSize` | `UDim2.fromScale(0.4, 0.5)` | Window size, in screen scale, before `SizeScale`. |
+| `RememberPosition` | `true` | The window reopens where it was last dragged. |
+| `RememberTab` | `true` | The window reopens on the tab that was open last. |
+| `TabLocation` | `'Side'` | Default for `UI:Create`'s `TabLocation`: `'Side'` or `'Top'`. |
+| `TopTabs` | | `Height` (strip height, as a share of the window), `ContentWidth` (page width), `ShowProfile`, `Centred` |
 | `SizeScale` | `0.8` | Size of the whole UI at 100% scale. Studio's small viewport makes the UI look smaller than it is in game, so check sizes in a real game. |
 | `TextScale` | `1` | Multiplies all text sizes. |
 | `TweenTime` | `0.18` | Length of UI animations. |
