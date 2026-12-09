@@ -555,7 +555,7 @@ Main:Choice({
 
 ### PlayerList
 
-Every player in the server, with their avatar, team and your own action buttons.
+Every player in the server, with their avatar, team and your own action buttons. A search box at the top filters the list by display name or username as you type.
 
 ```lua
 local People = Home:CreateSection({ Name = 'Players' })
@@ -579,6 +579,7 @@ People:PlayerList({
 |---|---|---|
 | `ShowSelf` | `false` | Includes the local player, tagged "You". |
 | `Spectate` | `true` | Adds a Spectate button that moves the camera to that player. |
+| `Search` | `true` | Shows the search box. Case doesn't matter, and a leading `@` is ignored. |
 | `Actions` | `{}` | List of `{ Name, Callback(Player), Style }`. `Style` is `'Danger'` for red text. |
 
 **Methods:** `:SetActionCallback(Name, Callback)`, `:SetVisible(Visible)`, `:Destroy()`
@@ -960,7 +961,7 @@ local Window = UI:Create({ Name = 'My Game' })
 | `ESP` | | Defaults for `UI:CreateESP`. See [ESP](#esp). |
 | `ESPControls` | | Section names, `Preview`, `TeamSettings` (`'Auto'` shows them only while the game has teams, or `'Always'`), slider ranges and the fallback gui's `GuiDisplayOrder` |
 | `Stats` | | `Enabled`, `Position`, `UpdateRate`, `GoodPing`, `OkPing`, `Region` |
-| `PlayerList` | | `ShowSelf`, `Spectate`, `SelfTag`, `EmptyText` |
+| `PlayerList` | | `ShowSelf`, `Spectate`, `SelfTag`, `EmptyText`, `Search`, `SearchAspect`, `NoResultsText` |
 | `Sections` | | `Collapsible` (default for every section), `RememberFolded` |
 | `Settings` | | `Enabled`, `Folder`, default theme, scale, transparency and background values |
 | `Plexus` | | The animated background: `WindowArea` (`'Pages'`, `'Sidebar'` or `false`), `WindowOpacity`, mesh and motion values |
