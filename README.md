@@ -8,9 +8,10 @@ A clean, minimal UI library for Roblox. Everything is built in code, scales with
 - Command bar and console
 - Built-in Settings tab: themes, accent colour, UI scale, transparency, configs
 - Saved configs and shareable config codes
-- Tooltips, top-bar search, locked elements
+- Tooltips, top-bar search, locked elements, reset to default
 - Player list with spectate and custom actions
 - ESP preview, stats bar, mobile toggle button
+- Controller support
 - Animated background, with a frame-rate setting
 
 ---
@@ -30,6 +31,7 @@ A clean, minimal UI library for Roblox. Everything is built in code, scales with
 - [Themes](#themes)
 - [Settings tab](#settings-tab)
 - [Stats bar and mobile button](#stats-bar-and-mobile-button)
+- [Controller](#controller)
 - [ESP](#esp)
 - [Configuration](#configuration)
 - [Icons](#icons)
@@ -119,11 +121,13 @@ All options use PascalCase. Every option is optional; anything you leave out use
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `Name` | string | `'Graphite'` | Title shown in the top bar and on the loading screen. |
-| `Version` | string | `''` | Shown next to the title, e.g. `'v1.0'`. |
+| `Version` | string | `''` | Your script's version, shown next to the title, e.g. `'v1.0'`. |
 | `Key` | KeyCode | `RightShift` | Shows and hides the window. Players can change it in Settings. |
 | `LoadingScreen` | boolean | `true` | Shows the animated loading screen first. |
 | `LoadingTime` | number | `1.6` | Seconds the loading screen stays up. |
 | `Parent` | Instance | `PlayerGui` | Where the ScreenGui goes. |
+
+Graphite's own version is in `UI.Version` (for example `'1.0.0'`). It's printed to the output the first time a window is made, so bug reports can say which build they're on. Turn that off with `UI.Config.PrintVersion = false`.
 
 ### Window methods
 
@@ -189,6 +193,8 @@ These work on every element:
 | `Tooltip` | string | Shown when hovering over the row. |
 | `Locked` | boolean | Greys the element out and blocks input. |
 | `LockReason` | string | Message shown when someone clicks a locked element. |
+| `Resettable` | boolean | `false` hides the reset icon on this element. |
+| `ResetTo` | any | What resetting puts back, if it shouldn't be `Default`. |
 
 | Method | Description |
 |---|---|
@@ -201,6 +207,8 @@ These work on every element:
 | `:Destroy()` | Removes the element. |
 
 Elements with a value also have `:Set(Value, Silent?)`. Pass `Silent = true` to change the value without running the callback. The current value is in `Element.Value`.
+
+**Reset to default:** toggles, sliders, text boxes, dropdowns, keybinds, colour pickers and choices show a small reset icon after their title once the value is changed. It appears while the row is hovered or selected with a controller (always on touch screens), and clicking it puts the default back and runs the callback. From code, `:Reset()` does the same and `:IsChanged()` says whether the value differs from the default. Controls in the Settings tab reset to Graphite's defaults.
 
 ### Label
 
@@ -326,8 +334,9 @@ Chams:AddColorPicker({
 | `AddColorPicker` option | Default |
 |---|---|
 | `Default` | `Color3.fromRGB(91, 140, 255)` |
+| `Transparency` | none; a number from 0 to 1 adds a transparency bar (see [ColorPicker](#colorpicker)) |
 | `Flag` | none |
-| `Callback` | `function(Colour: Color3)` |
+| `Callback` | `function(Colour: Color3, Transparency: number?)` |
 
 ### Slider
 
@@ -495,12 +504,27 @@ Main:ColorPicker({
 | `Name` | `'Colour Picker'` |
 | `Description` | `''` |
 | `Default` | `Color3.fromRGB(91, 140, 255)` |
+| `Transparency` | none |
 
 Click the swatch to open a saturation/value square, a hue bar and a hex box.
 
-**Callback:** `(Colour: Color3)`
+**Transparency:** give `Transparency` a number from 0 (solid) to 1 (invisible) and the picker gets a transparency bar next to the hue bar. The callback then gets the transparency as well, the hex box shows eight digits (the last two are the opacity, as in `#FF5050BF`), and configs save both.
 
-**Methods:** `:Set(Colour, Silent?)`
+```lua
+Main:ColorPicker({
+	Name = 'Fill colour',
+	Default = Color3.fromRGB(255, 80, 80),
+	Transparency = 0.25,
+	Callback = function(Colour: Color3, Transparency: number)
+		Highlight.FillColor = Colour
+		Highlight.FillTransparency = Transparency
+	end
+})
+```
+
+**Callback:** `(Colour: Color3)`, or `(Colour: Color3, Transparency: number)` with a transparency bar
+
+**Methods:** `:Set(Colour, Silent?)`, `:SetTransparency(Value, Silent?)`. The current transparency is in `Element.Transparency`.
 
 ### Choice
 
@@ -746,6 +770,27 @@ Window:SetStatsPosition('TopCentre')
 
 ---
 
+## Controller
+
+Graphite works with a gamepad out of the box:
+
+| Button | Does |
+|---|---|
+| **Select** (View / Back) | Opens the window, or jumps into it if it's open but nothing in it is selected; pressed again, closes it |
+| **D-pad / left stick** | Moves between controls |
+| **A** | Uses the selected control: flips a toggle, presses a button, opens a dropdown or colour picker, focuses a text box |
+| **B** | Closes an open dropdown or colour picker and goes back to its row; otherwise closes the window. Cancels a keybind that's waiting for a key |
+| **X** | Resets the selected control to its default |
+| **LB / RB** | Previous / next tab |
+
+On a slider or in the colour picker, the d-pad changes the value instead of moving. Hold it to repeat; sliders speed up after a moment. Once the value reaches either end, the same direction moves on to the next control. The selected control gets an outline in the accent colour, and selection stays inside the window.
+
+Keybinds are keyboard keys, so they can't be rebound with a controller. Locked rows can still be selected, and pressing A shows why they're locked.
+
+Change the buttons or turn it off with `UI.Config.Gamepad` (see [Configuration](#configuration)).
+
+---
+
 ## ESP
 
 Boxes, corner boxes, skeletons, health bars, names and distance, drawn with the executor's **Drawing** library so they sit over the game. On a client without `Drawing` it draws with frames in a gui of its own instead (`GuiFallback`).
@@ -888,6 +933,7 @@ local Window = UI:Create({ Name = 'My Game' })
 
 | Key | Default | Description |
 |---|---|---|
+| `PrintVersion` | `true` | Prints `UI.Version` to the output the first time a window is made. |
 | `IconsUrl` | this repo's `icons` file | Where a loadstring copy downloads its icon list. |
 | `IconsCache` | `'Icons.json'` | File (inside `Settings.Folder`) that keeps the icons in use. |
 | `ToggleKey` | `RightShift` | Default key to show and hide the window. |
@@ -905,6 +951,8 @@ local Window = UI:Create({ Name = 'My Game' })
 | `Tooltip` | | `Enabled`, `Delay`, `TextHeight`, `MaxWidth` |
 | `Search` | | Top-bar search: `Enabled`, `MaxResults`, sizes |
 | `Locked` | | `Dim`, `Message`, `NoticeTime` |
+| `Reset` | | `Enabled` (the reset icon), `Icon` |
+| `Gamepad` | | `Enabled`, `ToggleKey`, `BackKey`, `ResetKey`, `PreviousTab`, `NextTab`, repeat timing, slider and colour step sizes, `StickDeadzone`, `Outline` |
 | `CommandBar` | | `Enabled`, `Key`, `Position`, `CloseAfterRunning`, `MaxSuggestions`, `HistorySize`, `BuiltInCommands` |
 | `Console` | | `OpenOnRun`, `MaxEntries` |
 | `MobileButton` | | `Enabled`, `Show` (`'Auto'` or `'Always'`), size and drag settings |
