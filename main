@@ -262,6 +262,14 @@ local Config = {
 		NoResultsText = 'No players match your search.'
 	},
 
+	-- Section:ReorderList, a list the player puts in their own order
+	ReorderList = {
+		Numbered = true, -- shows each item's place (1, 2, 3); a list can turn it off with Numbered = false
+		Arrows = true, -- up and down buttons on each item, for touch and gamepads
+		NewItems = 'Bottom', -- where items new to the list go: 'Bottom' or 'Top'
+		EmptyText = 'Nothing to order yet.'
+	},
+
 	Sections = {
 		Collapsible = true, -- clicking a section's title folds it; a section can turn this off with Collapsible = false
 		RememberFolded = true -- keeps each section folded or open between sessions
@@ -7480,6 +7488,540 @@ function ChoiceElement:Set(Option: any, Silent: boolean?)
 	if not Silent then
 		self:Fire(Option)
 	end
+end
+
+
+-- Reorder list (items the player drags into their own order)
+
+local ReorderListElement = ElementClass()
+ReorderListElement.Resets = true
+
+-- Items have the same proportions as an open dropdown's
+local ReorderItemRatio = 12.5
+
+
+local function SameOrder(A: { any }, B: { any }): boolean
+	if #A ~= #B then return false end
+
+	for Index, Value in A do
+		if B[Index] ~= Value then return false end
+	end
+
+	return true
+end
+
+
+-- Each item once, in the order given
+local function Unique(Items: { any }): { any }
+	local Result = {}
+
+	for _, Item in Items do
+		if Item ~= nil and not table.find(Result, Item) then
+			table.insert(Result, Item)
+		end
+	end
+
+	return Result
+end
+
+
+function Section:ReorderList(Options: { [string]: any }?)
+	local Settings = Config.ReorderList
+
+	local Info = UI:Validate({
+		Name = 'Reorder List',
+		Description = '',
+		Items = {},
+		Numbered = Settings.Numbered,
+		Arrows = Settings.Arrows,
+		NewItems = Settings.NewItems
+	}, Options)
+
+	local Items = Unique(Info.Items)
+
+	-- Default is the order reset puts back; without one it's the order the items were given in
+	Info.Default = Unique(Info.Default or Items)
+
+	local Object = NewElement(self, ReorderListElement, Info, {
+		TitleWidth = 0.8,
+		DescriptionWidth = 0.8
+	})
+
+	Object.Numbered = Info.Numbered
+	Object.Arrows = Info.Arrows
+	Object.NewItems = Info.NewItems
+	Object.Items = {} -- item -> its row
+	Object.Value = {}
+	Object.Dragging = nil
+	Object.LastWidth = 0
+
+	-- Every item's place, kept for items that have left so they come back to the same spot
+	Object.Memory = table.clone(Info.Default)
+
+	-- The same inset panel an open dropdown uses
+	Object.ListAspect = RowAspect(10)
+
+	Object.List = Create('Frame', {
+		Name = 'List',
+		LayoutOrder = 2,
+		Size = UDim2.fromScale(0.92, 0),
+		BackgroundColor3 = Theme.Background,
+		BorderSizePixel = 0,
+		Parent = Object.Row
+	}, {
+		Object.ListAspect,
+		Corner(UDim.new(0, 5)),
+		Stroke(0.92)
+	})
+
+	Object.EmptyLabel = Label({
+		Name = 'Empty',
+		Secondary = true,
+		Text = Settings.EmptyText,
+		TextColor3 = Theme.TextDisabled,
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.fromScale(0.03, 0.5),
+		Size = UDim2.fromScale(0.9, 0.4),
+		Visible = false,
+		Parent = Object.List
+	})
+
+	-- Item sizes follow the row's width
+	Object:Connect(Object.Row:GetPropertyChangedSignal('AbsoluteSize'), function()
+		if Object.Row.AbsoluteSize.X ~= Object.LastWidth then
+			Object:Layout()
+		end
+	end)
+
+	Object:SetItems(Items)
+
+	return Object
+end
+
+
+function ReorderListElement:BuildItem(Item: any)
+	local Text = tostring(Item)
+
+	local Frame = Clickable({
+		Name = Text,
+		BackgroundColor3 = Theme.SurfaceRaised,
+		BackgroundTransparency = 1,
+		Parent = self.List
+	}, {
+		Corner(UDim.new(0.18, 0))
+	})
+
+	local Content = Create('Frame', {
+		Name = 'Content',
+		Position = UDim2.fromScale(0.03, 0),
+		Size = UDim2.fromScale(0.72, 1),
+		BackgroundTransparency = 1,
+		Parent = Frame
+	}, {
+		HorizontalList(UDim.new(0.02, 0))
+	})
+
+	local Number = Label({
+		Name = 'Number',
+		LayoutOrder = 1,
+		Text = '',
+		TextColor3 = Theme.TextDisabled,
+		Size = UDim2.fromScale(1, 0.5),
+		Visible = self.Numbered,
+		Parent = Content
+	})
+
+	Aspect(1, Enum.DominantAxis.Height).Parent = Number
+
+	local ItemLabel = Label({
+		Name = 'Label',
+		LayoutOrder = 2,
+		Text = Text,
+		TextColor3 = Theme.TextMuted,
+		Size = UDim2.fromScale(0.85, 0.5),
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Parent = Content
+	})
+
+	local Entry = {
+		Item = Item,
+		Frame = Frame,
+		Number = Number,
+		Label = ItemLabel,
+		Arrows = nil,
+		Up = nil,
+		Down = nil,
+		Hovered = false,
+		Placed = false
+	}
+
+	-- Up and down, for touch screens and gamepads
+	if self.Arrows then
+		Entry.Arrows = Create('Frame', {
+			Name = 'Arrows',
+			AnchorPoint = Vector2.new(1, 0.5),
+			Position = UDim2.fromScale(0.985, 0.5),
+			Size = UDim2.fromScale(0.2, 0.8),
+			BackgroundTransparency = 1,
+			Parent = Frame
+		}, {
+			HorizontalList(UDim.new(0.03, 0), Enum.HorizontalAlignment.Right)
+		})
+
+		for Index, Step in { -1, 1 } do
+			local Button = Clickable({
+				Name = if Step < 0 then 'Up' else 'Down',
+				LayoutOrder = Index,
+				Size = UDim2.fromScale(1, 1),
+				BackgroundTransparency = 1,
+				Parent = Entry.Arrows
+			}, {
+				Aspect(1, Enum.DominantAxis.Height)
+			})
+
+			local Icon = Chevron(Theme.TextDisabled, if Step < 0 then -90 else 90)
+			Icon.AnchorPoint = Vector2.new(0.5, 0.5)
+			Icon.Position = UDim2.fromScale(0.5, 0.5)
+			Icon.Size = UDim2.fromScale(1, 0.6)
+			Icon.Parent = Button
+
+			self.Window:Hover(Button, Icon, { ImageColor3 = Theme.TextDisabled }, { ImageColor3 = Theme.Text })
+
+			self:Connect(Button.MouseButton1Click, function()
+				if self.Locked or self.Dragging then return end
+
+				local Place = table.find(self.Value, Item)
+
+				if Place then
+					self:Move(Item, Place + Step)
+				end
+			end)
+
+			Entry[if Step < 0 then 'Up' else 'Down'] = Icon
+		end
+	end
+
+	self:Connect(Frame.MouseEnter, function()
+		Entry.Hovered = true
+		self:RenderItem(Entry)
+	end)
+
+	self:Connect(Frame.MouseLeave, function()
+		Entry.Hovered = false
+		self:RenderItem(Entry)
+	end)
+
+	self:Connect(Frame.InputBegan, function(Input: InputObject)
+		if not IsPress(Input) or self.Locked or self.Dragging then return end
+
+		-- The arrows are buttons of their own
+		if Entry.Arrows and Input.Position.X >= Entry.Arrows.AbsolutePosition.X then return end
+
+		self:StartItemDrag(Item, Input)
+	end)
+
+	self.Items[Item] = Entry
+end
+
+
+-- Lit like a hovered dropdown option while hovered or dragged; other rows stay dim during a drag
+function ReorderListElement:RenderItem(Entry: any)
+	local Active = if self.Dragging then self.Dragging == Entry.Item else Entry.Hovered
+
+	Tween(Entry.Frame, { BackgroundTransparency = if Active then 0 else 1 })
+	Tween(Entry.Label, { TextColor3 = if Active then Theme.Text else Theme.TextMuted })
+end
+
+
+-- Sizes the row to fit the items, the way an open dropdown sizes itself, and moves each item to its place
+function ReorderListElement:Layout(Animate: boolean?)
+	local Width = self.Row.AbsoluteSize.X
+	if Width <= 0 then return end
+
+	self.LastWidth = Width
+
+	local Count = #self.Value
+	local Header = Width / self.HeaderAspect
+	local ListWidth = Width * 0.92
+	local ItemHeight = (ListWidth - 8) / ReorderItemRatio
+	local ListHeight = math.max(Count, 1) * ItemHeight + math.max(Count - 1, 0) * 2 + 8
+
+	self.ListAspect.AspectRatio = ListWidth / ListHeight
+	self.RowAspect.AspectRatio = Width / (Header + ListHeight + 10)
+	self.EmptyLabel.Visible = Count == 0
+
+	for Index, Item in self.Value do
+		local Entry = self.Items[Item]
+		if not Entry then continue end
+
+		Entry.Frame.Size = UDim2.fromScale((ListWidth - 8) / ListWidth, ItemHeight / ListHeight)
+		Entry.Number.Text = tostring(Index)
+
+		if Entry.Up then
+			Entry.Up.ImageTransparency = if Index == 1 then 0.7 else 0
+			Entry.Down.ImageTransparency = if Index == Count then 0.7 else 0
+		end
+
+		-- The dragged item follows the pointer instead
+		if self.Dragging == Item then continue end
+
+		local Goal = UDim2.fromScale(4 / ListWidth, (4 + (Index - 1) * (ItemHeight + 2)) / ListHeight)
+
+		if Animate and Entry.Placed then
+			Tween(Entry.Frame, { Position = Goal })
+		else
+			Entry.Frame.Position = Goal
+		end
+
+		Entry.Placed = true
+	end
+end
+
+
+function ReorderListElement:StartItemDrag(Item: any, Input: InputObject)
+	local Entry = self.Items[Item]
+	local Frame = Entry.Frame
+	local Before = table.clone(self.Value)
+
+	local StartY = Input.Position.Y
+	local StartTop = Frame.AbsolutePosition.Y - self.List.AbsolutePosition.Y
+
+	-- Touch would scroll the page while dragging
+	local Scroller = self.Row:FindFirstAncestorWhichIsA('ScrollingFrame')
+	local Scrolling = Scroller and Scroller.ScrollingEnabled
+
+	if Scroller then
+		Scroller.ScrollingEnabled = false
+	end
+
+	self.Dragging = Item
+	Frame.ZIndex = 2
+
+	for _, Other in self.Items do
+		self:RenderItem(Other)
+	end
+
+
+	local function Move(Current: InputObject)
+		local Size = self.List.AbsoluteSize
+		if Size.Y <= 0 then return end
+
+		local Count = #self.Value
+		local ItemHeight = (Size.X - 8) / ReorderItemRatio
+		local Top = math.clamp(StartTop + Current.Position.Y - StartY, 4, Size.Y - 4 - ItemHeight)
+
+		Frame.Position = UDim2.fromScale(4 / Size.X, Top / Size.Y)
+
+		-- The slot nearest the item's top edge
+		local Target = math.clamp(math.floor((Top - 4) / (ItemHeight + 2) + 0.5) + 1, 1, Count)
+		local Place = table.find(self.Value, Item)
+
+		if Place and Target ~= Place then
+			table.remove(self.Value, Place)
+			table.insert(self.Value, Target, Item)
+			self:Layout(true)
+		end
+	end
+
+
+	local function End()
+		self.Dragging = nil
+		Frame.ZIndex = 1
+
+		if Scroller then
+			Scroller.ScrollingEnabled = Scrolling
+		end
+
+		for _, Other in self.Items do
+			self:RenderItem(Other)
+		end
+
+		-- Set fires the callback when the order changed
+		local After = self.Value
+		self.Value = Before
+		self:Set(After)
+		self:Layout(true)
+	end
+
+
+	self.Window:StartDrag(Move, End)
+end
+
+
+-- Items in the remembered order that are in the list now
+function ReorderListElement:Present(Order: { any }): { any }
+	local Result = {}
+
+	for _, Item in Order do
+		if self.Items[Item] and not table.find(Result, Item) then
+			table.insert(Result, Item)
+		end
+	end
+
+	return Result
+end
+
+
+-- Writes a new order over the remembered one; items that aren't in the list keep their slots
+function ReorderListElement:Remember(Order: { any })
+	local Next = 1
+
+	for Index, Item in self.Memory do
+		if self.Items[Item] then
+			self.Memory[Index] = Order[Next]
+			Next += 1
+		end
+	end
+
+	for Index = Next, #Order do
+		table.insert(self.Memory, Order[Index])
+	end
+end
+
+
+-- Puts the items in this order; any left out keep their order after the ones given
+function ReorderListElement:Set(Order: { any }, Silent: boolean?)
+	if type(Order) ~= 'table' then return end
+
+	local New = self:Present(Order)
+
+	for _, Item in self.Value do
+		if not table.find(New, Item) then
+			table.insert(New, Item)
+		end
+	end
+
+	self:Remember(New)
+
+	if SameOrder(New, self.Value) then
+		self:Layout(true)
+		return
+	end
+
+	self.Value = New
+	self:Layout(true)
+	self:RenderReset()
+
+	if not Silent then
+		self:Fire(table.clone(New))
+	end
+end
+
+
+-- Changes which items are in the list, keeping the player's order; it doesn't fire the callback
+function ReorderListElement:SetItems(Items: { any })
+	local List = Unique(Items)
+	local Top = 1
+
+	-- Items the list has never had go at the bottom, or the top
+	for _, Item in List do
+		if table.find(self.Memory, Item) then continue end
+
+		if self.NewItems == 'Top' then
+			table.insert(self.Memory, Top, Item)
+			Top += 1
+		else
+			table.insert(self.Memory, Item)
+		end
+	end
+
+	for Item, Entry in self.Items do
+		if not table.find(List, Item) then
+			if self.Dragging == Item then
+				self.Dragging = nil
+			end
+
+			Entry.Frame:Destroy()
+			self.Items[Item] = nil
+		end
+	end
+
+	for _, Item in List do
+		if not self.Items[Item] then
+			self:BuildItem(Item)
+		end
+	end
+
+	self.Value = self:Present(self.Memory)
+	self:Layout(true)
+	self:RenderReset()
+end
+
+
+function ReorderListElement:Get(): { any }
+	return table.clone(self.Value)
+end
+
+
+-- Moves one item to a place in the list, 1 being the top
+function ReorderListElement:Move(Item: any, Place: number)
+	local Current = table.find(self.Value, Item)
+	if not Current then return end
+
+	local Order = table.clone(self.Value)
+	table.remove(Order, Current)
+	table.insert(Order, math.clamp(Place, 1, #Order + 1), Item)
+
+	self:Set(Order)
+end
+
+
+-- Sorts any list into the player's order; GetName turns each thing into its item, e.g. a Tool into its Name
+function ReorderListElement:Sort(List: { any }, GetName: ((any) -> any)?): { any }
+	local Rank = {}
+
+	for Index, Item in self.Value do
+		Rank[Item] = Index
+	end
+
+	local Ranked = {}
+
+	for Index, Thing in List do
+		local Item = if GetName then GetName(Thing) else Thing
+		table.insert(Ranked, { Thing = Thing, Rank = Rank[Item] or math.huge, Index = Index })
+	end
+
+	-- Things that aren't in the list go last, in the order they came
+	table.sort(Ranked, function(A, B)
+		if A.Rank ~= B.Rank then return A.Rank < B.Rank end
+		return A.Index < B.Index
+	end)
+
+	local Result = {}
+
+	for _, Entry in Ranked do
+		table.insert(Result, Entry.Thing)
+	end
+
+	return Result
+end
+
+
+-- Order matters here, unlike multi-select dropdowns
+function ReorderListElement:IsChanged(): boolean
+	return not SameOrder(self.Value, self:Present(self.Default))
+end
+
+
+-- Configs keep the whole remembered order, so items that come back later return to their place
+function ReorderListElement:GetSave(): any
+	return table.clone(self.Memory)
+end
+
+
+function ReorderListElement:LoadSave(Saved: any)
+	if type(Saved) ~= 'table' then return end
+
+	local Memory = Unique(Saved)
+
+	for _, Item in self.Memory do
+		if not table.find(Memory, Item) then
+			table.insert(Memory, Item)
+		end
+	end
+
+	self.Memory = Memory
+	self:Set(self:Present(Memory))
 end
 
 
