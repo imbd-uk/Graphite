@@ -3,7 +3,7 @@
 A clean, minimal UI library for Roblox. Everything is built in code, scales with the screen, and cleans up after itself.
 
 - Window with dragging, minimise, a toggle key and a close confirmation
-- Tabs, sections and 14 element types
+- Tabs, sections and 15 element types
 - Notifications with buttons
 - Command bar and console
 - Built-in Settings tab: themes, accent colour, UI scale, transparency, configs
@@ -24,7 +24,7 @@ A clean, minimal UI library for Roblox. Everything is built in code, scales with
 - [Tabs and sections](#tabs-and-sections)
 - [Elements](#elements)
   - [Shared options and methods](#shared-options-and-methods)
-  - [Label](#label) · [Paragraph](#paragraph) · [Button](#button) · [Buttons](#buttons) · [Toggle](#toggle) · [Slider](#slider) · [TextBox](#textbox) · [Dropdown](#dropdown) · [Keybind](#keybind) · [ColorPicker](#colorpicker) · [Choice](#choice) · [PlayerList](#playerlist) · [ESPPreview](#esppreview)
+  - [Label](#label) · [Paragraph](#paragraph) · [Button](#button) · [Buttons](#buttons) · [Toggle](#toggle) · [Slider](#slider) · [TextBox](#textbox) · [Dropdown](#dropdown) · [Keybind](#keybind) · [ColorPicker](#colorpicker) · [Choice](#choice) · [ReorderList](#reorderlist) · [PlayerList](#playerlist) · [ESPPreview](#esppreview)
 - [Notifications](#notifications)
 - [Command bar and console](#command-bar-and-console)
 - [Flags and configs](#flags-and-configs)
@@ -568,6 +568,71 @@ Main:Choice({
 
 **Methods:** `:Set(Option, Silent?)`
 
+### ReorderList
+
+A list the player puts in their own order: they drag a row to a new place, or use its up and down arrows. The numbers are each item's place, so it suits anything done in an order, like which slot each gun goes in.
+
+```lua
+local Slots = Main:ReorderList({
+	Name = 'Gun Slots',
+	Description = 'Drag to choose which slot each gun goes in',
+	Items = { 'Pistol', 'Shotgun', 'Assault Rifle', 'Sniper' },
+	Flag = 'GunSlots'
+})
+
+Main:Button({
+	Name = 'Pick Up All Guns',
+	Callback = function()
+		for _, Gun in Slots:Get() do
+			PickUp(Gun) -- the player's first gun goes in slot 1
+		end
+	end
+})
+```
+
+The list can follow something that changes, like an inventory. Items that leave keep their place, so when one comes back it goes back to the same spot. Items the list has never had go at the bottom.
+
+```lua
+local Order = Main:ReorderList({ Name = 'Use Order', Flag = 'UseOrder' })
+
+
+local function Refresh()
+	local Names = {}
+
+	for _, Tool in LocalPlayer.Backpack:GetChildren() do
+		table.insert(Names, Tool.Name)
+	end
+
+	Order:SetItems(Names)
+end
+
+
+Refresh()
+LocalPlayer.Backpack.ChildAdded:Connect(Refresh)
+LocalPlayer.Backpack.ChildRemoved:Connect(Refresh)
+
+-- The tools themselves, in the player's order
+local Tools = Order:Sort(LocalPlayer.Backpack:GetChildren(), function(Tool)
+	return Tool.Name
+end)
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `Name` | `'Reorder List'` | |
+| `Description` | `''` | |
+| `Items` | `{}` | Usually strings. Each one shows once. |
+| `Default` | the order of `Items` | The order the reset button puts back. |
+| `Numbered` | `true` | Shows each item's place. |
+| `Arrows` | `true` | Up and down buttons on each row, for touch screens and controllers. |
+| `NewItems` | `'Bottom'` | Where items new to the list go: `'Bottom'` or `'Top'`. |
+
+**Callback:** `(Order: { any })`, once each time the order changes. It doesn't fire on every row passed during a drag, or from `:SetItems`.
+
+**Methods:** `:Get()` returns the order. `:Set(Order, Silent?)` puts the items in that order; any left out stay after the ones given. `:Move(Item, Place)` moves one item, 1 being the top. `:SetItems(Items)` changes which items are in the list, keeping the player's order. `:Sort(List, GetName?)` returns any list sorted into the player's order; `GetName` turns each thing into its item, and things not in the list go last.
+
+Configs save the whole remembered order, including items that aren't in the list right now.
+
 ### PlayerList
 
 Every player in the server, with their avatar, team and your own action buttons. A search box at the top filters the list by display name or username as you type.
@@ -1000,6 +1065,7 @@ local Window = UI:Create({ Name = 'My Game' })
 | `ESPControls` | | Section names, `Preview`, `TeamSettings` (`'Auto'` shows them only while the game has teams, or `'Always'`), slider ranges and the fallback gui's `GuiDisplayOrder` |
 | `Stats` | | `Enabled`, `Position`, `UpdateRate`, `GoodPing`, `OkPing`, `Region` |
 | `PlayerList` | | `ShowSelf`, `Spectate`, `SelfTag`, `EmptyText`, `Search`, `SearchAspect`, `NoResultsText` |
+| `ReorderList` | | `Numbered`, `Arrows`, `NewItems`, `EmptyText` (defaults for every reorder list) |
 | `Sections` | | `Collapsible` (default for every section), `RememberFolded` |
 | `Settings` | | `Enabled`, `Folder`, default theme, scale, transparency and background values |
 | `Plexus` | | The animated background: `WindowArea` (`'Pages'`, `'Sidebar'` or `false`), `WindowOpacity`, mesh and motion values |
