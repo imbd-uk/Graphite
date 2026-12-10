@@ -824,12 +824,13 @@ local ESP = UI:CreateESP({ Parent = Visuals })
 local ESP = UI:CreateESP({ Parent = Home:CreateSection({ Name = 'ESP' }) })
 ```
 
-Players get toggles for the box, corner boxes, skeleton, names, distance and health bar, plus colour, max distance, thickness, text size, font, text outline and display names. Show team, team colours and teammate colour appear only while the game has teams. The controls use flags (`ESP.Boxes`, `ESP.Colour` and so on), so they save with configs. Options you pass become the starting values:
+Players get toggles for the box, corner boxes, chams, skeleton, tracers, names, distance, held item and health bar. The settings section has a colour picker for each part (box, corners, chams, skeleton, tracer and text; the chams picker's transparency bar is the chams fill), plus max distance, thickness, box outlines, tracer origin, chams through walls, text size, font, text outline and display names. Show team, team colours and teammate colour appear only while the game has teams. The controls use flags (`ESP.Boxes`, `ESP.BoxColour` and so on), so they save with configs. Options you pass become the starting values:
 
 ```lua
 local ESP = UI:CreateESP({
 	Parent = Visuals,
 	Corners = true,
+	Chams = true,
 	Skeleton = true,
 	ShowTeam = false
 })
@@ -862,22 +863,37 @@ All of them are in `UI.Config.ESP` too, as the defaults.
 | `Enabled` | `false` | Turns the whole ESP on or off. Off by default, so nothing draws until the player turns it on. |
 | `Players` | `true` | Adds every other player automatically. Set at creation only. |
 | `Boxes` | `true` | Full box around each target. |
-| `Corners` | `false` | Corner brackets. Works with or instead of `Boxes`. |
+| `Corners` | `false` | Corner brackets instead of `Boxes`. The two would draw over each other, so turning one on turns the other off. Passed together, corners win. |
+| `Chams` | `false` | Fills each character in its colour, through walls by default. Uses a Highlight, and Roblox draws at most 31 at once, so in a full server some players go without. |
 | `Skeleton` | `false` | Lines between the joints. Works on R6 and R15. |
+| `Tracers` | `false` | A line from the edge of the screen to each target. |
 | `Names` | `true` | Name above the box. |
 | `Distance` | `true` | Distance under the box. |
+| `HeldItem` | `false` | The name of the tool the target is holding, under the distance. |
 | `HealthBar` | `true` | Bar on the left of the box. Drains from the top and goes green, yellow, red. |
 | `ShowTeam` | `true` | `false` hides players on your team. |
 | `TeamColours` | `false` | Colours each player with their Roblox team colour. |
-| `Colour` | white | Colour for everyone else. |
+| `Colour` | white | Colour for everyone else, and for any part below left without its own. |
 | `TeamColour` | green | Colour for teammates, when `TeamColours` is off. |
-| `TextColour` | none | Colour for names and distance. Leave it out to match the box. |
+| `BoxColour` | none | Box colour. Leave it out to use `Colour`. |
+| `CornerColour` | none | Corner box colour. |
+| `ChamsColour` | none | Chams fill and outline colour. |
+| `SkeletonColour` | none | Skeleton colour. |
+| `TracerColour` | none | Tracer colour. |
+| `TextColour` | none | Colour for the name, distance and held item. |
 | `ColourFunction` | none | `function(Target) -> Color3?` for your own rules. See below. |
 | `MaxDistance` | `1000` | Studs. `0` for no limit. |
 | `Thickness` | `1` | Line thickness. |
 | `TextSize` | `14` | |
 | `Font` | `2` | Drawing font: `0` UI, `1` System, `2` Plex, `3` Monospace. |
 | `Outline` | `true` | Dark outline around text. |
+| `BoxOutline` | `true` | A dark edge around boxes and corner boxes, so they read on any background. |
+| `OutlineColour` | black | Colour of that edge. |
+| `TracerOrigin` | `'Bottom'` | Where tracers start: `'Bottom'`, `'Centre'` or `'Top'` of the screen, or `'Mouse'`. |
+| `ChamsFill` | `0.5` | Chams fill transparency. `1` leaves only the outline. |
+| `ChamsOutline` | `0` | Chams outline transparency. |
+| `ChamsThroughWalls` | `true` | `false` fills only the parts you can see. |
+| `NoItemText` | `''` | Shown as the held item when the target holds nothing. `''` hides the line. |
 | `TextGap` | `4` | Pixels between the box and the name or distance, so they clear the health bar. |
 | `BoxRatio` | `1.8` | Box height compared with its width. |
 | `CornerLength` | `0.25` | Corner arm length, as a share of the box. |
@@ -895,13 +911,16 @@ All of them are in `UI.Config.ESP` too, as the defaults.
 
 ### Colours
 
-A target's colour is the first of these that applies:
+Each part of a target (box, corners, chams, skeleton, tracer, text) takes the first of these that applies:
 
 1. `ColourFunction`, if it returns a `Color3`
 2. The `Colour` given to `ESP:Add`
 3. The player's team colour, when `TeamColours` is on
 4. `TeamColour` for teammates
-5. `Colour`
+5. The part's own colour (`BoxColour`, `ChamsColour` and so on)
+6. `Colour`
+
+The first four colour the whole target, so team colours still read at a glance.
 
 `ColourFunction` is where game-specific rules go. It receives the `Player` (or the model, for targets you added). Return `nil` to fall through to the rules below it.
 
@@ -928,7 +947,7 @@ end)
 ESP:Add(workspace.Boss, { Name = 'Boss', Colour = Color3.fromRGB(251, 191, 36) })
 ```
 
-Targets are hidden while they're dead, off screen or beyond `MaxDistance`. `UI.Drawing` is the Drawing library the ESP uses; set it before `UI:CreateESP` to use a different one. `UI:GuiDrawing(Parent)` returns the frame-based stand-in that the preview and the fallback use.
+Targets are hidden while they're dead, off screen or beyond `MaxDistance`; chams stay while any of the body is on screen. Highlights don't draw inside viewports, so the [preview](#esppreview) tints its avatar in the chams colour instead, and shows `Config.ESPPreview.HeldItem` as its held item. `UI.Drawing` is the Drawing library the ESP uses; set it before `UI:CreateESP` to use a different one. `UI:GuiDrawing(Parent)` returns the frame-based stand-in that the preview and the fallback use.
 
 ---
 
@@ -976,7 +995,7 @@ local Window = UI:Create({ Name = 'My Game' })
 | `CommandBar` | | `Enabled`, `Key`, `Position`, `CloseAfterRunning`, `MaxSuggestions`, `HistorySize`, `BuiltInCommands` |
 | `Console` | | `OpenOnRun`, `MaxEntries` |
 | `MobileButton` | | `Enabled`, `Show` (`'Auto'` or `'Always'`), size and drag settings |
-| `ESPPreview` | | Panel size, camera, lighting, `Rig`, `RigColour`, `RigAngle`, `Health` (the preview rig's health) |
+| `ESPPreview` | | Panel size, camera, lighting, `Rig`, `RigColour`, `RigAngle`, `Health` (the preview rig's health), `HeldItem` (the preview rig's held item text) |
 | `ESP` | | Defaults for `UI:CreateESP`. See [ESP](#esp). |
 | `ESPControls` | | Section names, `Preview`, `TeamSettings` (`'Auto'` shows them only while the game has teams, or `'Always'`), slider ranges and the fallback gui's `GuiDisplayOrder` |
 | `Stats` | | `Enabled`, `Position`, `UpdateRate`, `GoodPing`, `OkPing`, `Region` |
