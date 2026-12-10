@@ -165,6 +165,7 @@ local Config = {
 		Fill = 0.67, -- how much of the view the character's height takes up
 		Rig = 'Auto', -- Auto (your own rig type), R6 or R15
 		RigColour = Color3.fromRGB(163, 162, 165),
+		HeldItem = 'Sword', -- what the held item text shows on the preview rig
 		RigAngle = 25, -- degrees the rig is turned, so its sides catch the light
 		Health = 0.75, -- the rig's health, so the preview bar shows its colours
 
@@ -180,17 +181,22 @@ local Config = {
 		Players = true, -- adds every other player, and players as they join
 
 		Boxes = true,
-		Corners = false, -- corner brackets; can be used with or instead of Boxes
+		Corners = false, -- corner brackets instead of Boxes; turning one on turns the other off
 		Skeleton = false,
 		Names = true,
 		Distance = true,
 		HealthBar = true, -- bar on the left of the box
+		Chams = false, -- fills the character in ChamsColour (a Highlight; Roblox draws up to 31 at once)
+		Tracers = false, -- a line from the edge of the screen to each player
+		HeldItem = false, -- the tool they're holding, under the distance
 
 		ShowTeam = true, -- false hides players on your team
 		TeamColours = false, -- colour players by their Roblox team
 		Colour = Color3.fromRGB(255, 255, 255),
 		TeamColour = Color3.fromRGB(74, 222, 128), -- teammates, when TeamColours is off
-		-- TextColour = Color3, -- names and distance; leave out to match the box
+		-- Each part can have its own colour; one left out uses Colour. Team colours and the teammate colour come first
+		-- BoxColour = Color3, CornerColour = Color3, ChamsColour = Color3, SkeletonColour = Color3, TracerColour = Color3,
+		-- TextColour = Color3, -- names, distance and held item
 		-- ColourFunction = function(Target) return Color3? end, -- your own rules; nil falls through to the above
 
 		MaxDistance = 1000, -- studs; 0 for no limit
@@ -198,6 +204,13 @@ local Config = {
 		TextSize = 14,
 		Font = 2, -- Drawing font: 0 UI, 1 System, 2 Plex, 3 Monospace
 		Outline = true, -- dark outline around text
+		BoxOutline = true, -- dark edge around boxes and corners, so they read on any background
+		OutlineColour = Color3.fromRGB(0, 0, 0),
+		TracerOrigin = 'Bottom', -- Bottom, Centre, Top or Mouse
+		ChamsFill = 0.5, -- fill transparency; 1 leaves only the outline
+		ChamsOutline = 0, -- outline transparency
+		ChamsThroughWalls = true, -- false only fills the parts you can see
+		NoItemText = '', -- shown when they hold nothing; '' hides the line
 		TextGap = 4, -- pixels between the box and the name or distance, so they clear the health bar
 		BoxRatio = 1.8, -- box height compared with its width
 		CornerLength = 0.25, -- corner arms, as a share of the box's width and height
@@ -10180,7 +10193,6 @@ local ESPPreviewElement = ElementClass()
 local PreviewAliases = {
 	Box = 'Boxes',
 	PlayerName = 'Names',
-	BoxColour = 'Colour',
 	NameColour = 'TextColour'
 }
 
@@ -10318,6 +10330,10 @@ function ESPPreviewElement:BuildPanel()
 		Drawing = UI:GuiDrawing(Overlay),
 		Camera = self.Camera,
 		Manual = true,
+		Tint = true,
+		ViewSize = function(): Vector2
+			return self.Viewport.AbsoluteSize
+		end,
 		Project = function(Camera: Camera, Point: Vector3): (Vector3, boolean)
 			return self:Project(Camera, Point)
 		end
@@ -10441,6 +10457,7 @@ function ESPPreviewElement:Render()
 
 	if Entry and LocalPlayer then
 		Entry.Name = self.Settings.UseDisplayName and LocalPlayer.DisplayName or LocalPlayer.Name
+		Entry.HeldItem = Config.ESPPreview.HeldItem
 	end
 
 	self.Drawer:Update()
@@ -10591,6 +10608,9 @@ local MaxBones = math.max(#R15Bones, #R6Bones)
 
 -- Drawing font numbers, as the font dropdown names them
 local ESPFonts = { 'UI', 'System', 'Plex', 'Monospace' }
+local TracerOrigins = { 'Bottom', 'Centre', 'Top', 'Mouse' }
+-- Parts with a colour of their own, each with its own picker
+local ESPPartColours = { 'BoxColour', 'CornerColour', 'ChamsColour', 'SkeletonColour', 'TracerColour', 'TextColour' }
 
 
 -- Centre of the body, and how far the box reaches above and below it
@@ -10627,6 +10647,39 @@ local function SetLine(Line: any, From: Vector2, To: Vector2, Colour: Color3)
 end
 
 
+-- A line with a thicker dark one behind it that reaches a pixel past each end; no OutlineColour hides the outline
+local function SetOutlinedLine(Line: any, Outline: any, From: Vector2, To: Vector2, Colour: Color3, OutlineColour: Color3?)
+	SetLine(Line, From, To, Colour)
+
+	local Delta = To - From
+
+	if not OutlineColour or Delta.Magnitude <= 0 then
+		Outline.Visible = false
+		return
+	end
+
+	local Step = Delta.Unit
+	SetLine(Outline, From - Step, To + Step, OutlineColour)
+end
+
+
+-- Colours the model's parts towards Colour, or back to how they were with no Colour
+local function TintModel(Model: Model, Colour: Color3?, Amount: number)
+	for _, Part in Model:GetDescendants() do
+		if not Part:IsA('BasePart') then continue end
+
+		local Base = Part:GetAttribute('BaseColour')
+
+		if not Base then
+			Base = Part.Color
+			Part:SetAttribute('BaseColour', Base)
+		end
+
+		Part.Color = if Colour then Base:Lerp(Colour, Amount) else Base
+	end
+end
+
+
 -- Parent (a tab or a section) adds the ESP's settings to the UI
 function UI:CreateESP(Options: { [string]: any }?)
 	local Settings = UI:Validate(table.clone(Config.ESP), Options)
@@ -10652,7 +10705,10 @@ function ESP.new(Settings: { [string]: any }, Options: { [string]: any }?)
 		Drawing = Extra.Drawing or UI.Drawing,
 		Camera = Extra.Camera,
 		Project = Extra.Project,
+		ViewSize = Extra.ViewSize,
+		Tint = Extra.Tint == true,
 		Manual = Extra.Manual == true,
+		ChamsFolder = nil,
 		Targets = {},
 		Points = {}, -- this frame's projected skeleton points, reused
 		Style = nil,
@@ -10670,6 +10726,11 @@ end
 
 
 function ESP:Init()
+	-- Corners win when both are on
+	if self.Settings.Corners then
+		self.Settings.Boxes = false
+	end
+
 	if not self.Drawing and self.Settings.GuiFallback then
 		self:UseGui()
 	end
@@ -10772,17 +10833,26 @@ function ESP:Add(Target: Instance, Info: { Name: string?, Colour: Color3? }?)
 		Colour = Info and Info.Colour,
 		Shown = false,
 
-		Box = self:NewDrawing('Square', { Filled = false, Thickness = Thickness }),
+		-- Outlines sit under what they outline
+		BoxOutline = self:NewDrawing('Square', { Filled = false, Thickness = Thickness + 2, ZIndex = 1 }),
+		Box = self:NewDrawing('Square', { Filled = false, Thickness = Thickness, ZIndex = 2 }),
 		Corners = {},
+		CornerOutlines = {},
 		Bones = {},
+		Tracer = self:NewDrawing('Line', { Thickness = Thickness, ZIndex = 2 }),
 		NameText = self:NewText(),
 		DistanceText = self:NewText(),
+		ItemText = self:NewText(),
 		HealthBack = self:NewDrawing('Square', { Filled = true, ZIndex = 1 }),
-		HealthFill = self:NewDrawing('Square', { Filled = true, ZIndex = 2 })
+		HealthFill = self:NewDrawing('Square', { Filled = true, ZIndex = 2 }),
+
+		Highlight = nil, -- made the first time chams show
+		Tinted = nil -- the preview's tint, so it only repaints when that changes
 	}
 
 	for Index = 1, 8 do
-		Entry.Corners[Index] = self:NewDrawing('Line', { Thickness = Thickness })
+		Entry.CornerOutlines[Index] = self:NewDrawing('Line', { Thickness = Thickness + 2, ZIndex = 1 })
+		Entry.Corners[Index] = self:NewDrawing('Line', { Thickness = Thickness, ZIndex = 2 })
 	end
 
 	for Index = 1, MaxBones do
@@ -10799,14 +10869,20 @@ function ESP:Remove(Target: Instance)
 
 	self.Targets[Target] = nil
 
-	Entry.Box:Remove()
-	Entry.NameText:Remove()
-	Entry.DistanceText:Remove()
-	Entry.HealthBack:Remove()
-	Entry.HealthFill:Remove()
+	for _, Object in { Entry.Box, Entry.BoxOutline, Entry.Tracer, Entry.NameText, Entry.DistanceText, Entry.ItemText, Entry.HealthBack, Entry.HealthFill } do
+		Object:Remove()
+	end
 
 	for _, Line in Entry.Corners do
 		Line:Remove()
+	end
+
+	for _, Line in Entry.CornerOutlines do
+		Line:Remove()
+	end
+
+	if Entry.Highlight then
+		Entry.Highlight:Destroy()
 	end
 
 	for _, Line in Entry.Bones do
@@ -10819,6 +10895,13 @@ end
 function ESP:Set(Option: string, Value: any)
 	self.Settings[Option] = Value
 
+	-- Boxes and corners draw over each other, so only one shows
+	local Other = if Option == 'Boxes' then 'Corners' elseif Option == 'Corners' then 'Boxes' else nil
+
+	if Other and Value and self.Settings[Other] then
+		self:Set(Other, false)
+	end
+
 	if Option == 'Enabled' and not Value then
 		for _, Entry in self.Targets do
 			self:Hide(Entry)
@@ -10828,10 +10911,27 @@ function ESP:Set(Option: string, Value: any)
 	end
 
 	-- Keeps a control showing the same value when this is called from a script
-	local Control = self.Controls and self.Controls[Option]
+	local Controls = self.Controls or {}
+	local Control = Controls[Option]
 
 	if Control and Control.Set and Option ~= 'Font' and Control.Value ~= Value then
 		pcall(Control.Set, Control, Value, true)
+	end
+
+	-- Chams transparency is the chams colour picker's transparency
+	if Option == 'ChamsFill' and Controls.ChamsColour and type(Value) == 'number' then
+		pcall(Controls.ChamsColour.SetTransparency, Controls.ChamsColour, Value, true)
+	end
+
+	-- Parts without a colour of their own show the new main colour
+	if Option == 'Colour' and typeof(Value) == 'Color3' then
+		for _, Part in ESPPartColours do
+			local Picker = Controls[Part]
+
+			if Picker and self.Settings[Part] == nil then
+				pcall(Picker.Set, Picker, Value, true)
+			end
+		end
 	end
 end
 
@@ -10846,16 +10946,22 @@ function ESP:Restyle()
 
 	for _, Entry in self.Targets do
 		Entry.Box.Thickness = Settings.Thickness
+		Entry.BoxOutline.Thickness = Settings.Thickness + 2
+		Entry.Tracer.Thickness = Settings.Thickness
 
 		for _, Line in Entry.Corners do
 			Line.Thickness = Settings.Thickness
+		end
+
+		for _, Line in Entry.CornerOutlines do
+			Line.Thickness = Settings.Thickness + 2
 		end
 
 		for _, Line in Entry.Bones do
 			Line.Thickness = Settings.Thickness
 		end
 
-		for _, Text in { Entry.NameText, Entry.DistanceText } do
+		for _, Text in { Entry.NameText, Entry.DistanceText, Entry.ItemText } do
 			Text.Size = Settings.TextSize
 			Text.Font = Settings.Font
 			Text.Outline = Settings.Outline
@@ -10865,16 +10971,25 @@ end
 
 
 function ESP:Hide(Entry: any)
+	self:SetChams(Entry, nil)
+	self:HideDrawings(Entry)
+end
+
+
+-- Everything drawn on screen; chams stay, as they can show while the body's centre is off screen
+function ESP:HideDrawings(Entry: any)
 	if not Entry.Shown then return end
 	Entry.Shown = false
 
-	Entry.Box.Visible = false
-	Entry.NameText.Visible = false
-	Entry.DistanceText.Visible = false
-	Entry.HealthBack.Visible = false
-	Entry.HealthFill.Visible = false
+	for _, Object in { Entry.Box, Entry.BoxOutline, Entry.Tracer, Entry.NameText, Entry.DistanceText, Entry.ItemText, Entry.HealthBack, Entry.HealthFill } do
+		Object.Visible = false
+	end
 
 	for _, Line in Entry.Corners do
+		Line.Visible = false
+	end
+
+	for _, Line in Entry.CornerOutlines do
 		Line.Visible = false
 	end
 
@@ -10894,8 +11009,8 @@ function ESP:Flush()
 end
 
 
--- ColourFunction first, then the entry's own colour, team colours and the teammate colour
-function ESP:ColourFor(Entry: any, Teammate: boolean): Color3
+-- A colour that wins over the part colours: ColourFunction, the entry's own colour, team colours, then the teammate colour
+function ESP:OverrideColour(Entry: any, Teammate: boolean): Color3?
 	local Settings = self.Settings
 	local Custom = Settings.ColourFunction
 
@@ -10915,7 +11030,14 @@ function ESP:ColourFor(Entry: any, Teammate: boolean): Color3
 		return Player.TeamColor.Color
 	end
 
-	return Teammate and Settings.TeamColour or Settings.Colour
+	return if Teammate then Settings.TeamColour else nil
+end
+
+
+-- Part is a setting such as 'BoxColour'; a part without a colour of its own uses Colour
+function ESP:ColourFor(Entry: any, Teammate: boolean, Part: string?): Color3
+	local Settings = self.Settings
+	return self:OverrideColour(Entry, Teammate) or (Part and Settings[Part]) or Settings.Colour
 end
 
 
@@ -10962,8 +11084,23 @@ function ESP:Draw(Entry: any, Camera: Camera, Origin: Vector3): boolean
 	local Distance = (Centre - Origin).Magnitude
 	if Settings.MaxDistance > 0 and Distance > Settings.MaxDistance then return false end
 
+	-- Each part's colour, unless an override such as team colours applies to them all
+	local Override = self:OverrideColour(Entry, Teammate)
+
+
+	local function PartColour(Part: string): Color3
+		return Override or Settings[Part] or Settings.Colour
+	end
+
+
+	self:SetChams(Entry, Settings.Chams and Model or nil, PartColour('ChamsColour'))
+
 	local Middle, OnScreen = self:ToScreen(Camera, Centre)
-	if not OnScreen then return false end
+
+	if not OnScreen then
+		self:HideDrawings(Entry)
+		return true
+	end
 
 	local Top = self:ToScreen(Camera, Centre + Vector3.yAxis * Up)
 	local Bottom = self:ToScreen(Camera, Centre - Vector3.yAxis * Down)
@@ -10973,44 +11110,70 @@ function ESP:Draw(Entry: any, Camera: Camera, Origin: Vector3): boolean
 	local Left, Upper = Middle.X - Width / 2, Top.Y
 	local Right, Lower = Left + Width, Upper + Height
 
-	local Colour = self:ColourFor(Entry, Teammate)
-	local TextColour = Settings.TextColour or Colour
+	local TextColour = PartColour('TextColour')
+	local OutlineColour = if Settings.BoxOutline then Settings.OutlineColour else nil
 
 	Entry.Shown = true
 
-	-- Box
-	local Box = Entry.Box
-	Box.Visible = Settings.Boxes
+	-- Box, with its outline behind
+	local Box, BoxOutline = Entry.Box, Entry.BoxOutline
+	local ShowBox = Settings.Boxes and not Settings.Corners
+	Box.Visible = ShowBox
+	BoxOutline.Visible = ShowBox and OutlineColour ~= nil
 
-	if Settings.Boxes then
+	if ShowBox then
 		Box.Position = Vector2.new(Left, Upper)
 		Box.Size = Vector2.new(Width, Height)
-		Box.Color = Colour
+		Box.Color = PartColour('BoxColour')
+
+		if OutlineColour then
+			BoxOutline.Position = Box.Position
+			BoxOutline.Size = Box.Size
+			BoxOutline.Color = OutlineColour
+		end
 	end
 
 	-- Corners; the horizontal arms reach half a line past the corner so the two arms meet cleanly
-	local Corners = Entry.Corners
+	local Corners, Outlines = Entry.Corners, Entry.CornerOutlines
 
 	if Settings.Corners then
 		local ArmX, ArmY = Width * Settings.CornerLength, Height * Settings.CornerLength
 		local Pad = Settings.Thickness / 2
+		local CornerColour = PartColour('CornerColour')
 
-		SetLine(Corners[1], Vector2.new(Left - Pad, Upper), Vector2.new(Left + ArmX, Upper), Colour)
-		SetLine(Corners[2], Vector2.new(Left, Upper), Vector2.new(Left, Upper + ArmY), Colour)
-		SetLine(Corners[3], Vector2.new(Right + Pad, Upper), Vector2.new(Right - ArmX, Upper), Colour)
-		SetLine(Corners[4], Vector2.new(Right, Upper), Vector2.new(Right, Upper + ArmY), Colour)
-		SetLine(Corners[5], Vector2.new(Left - Pad, Lower), Vector2.new(Left + ArmX, Lower), Colour)
-		SetLine(Corners[6], Vector2.new(Left, Lower), Vector2.new(Left, Lower - ArmY), Colour)
-		SetLine(Corners[7], Vector2.new(Right + Pad, Lower), Vector2.new(Right - ArmX, Lower), Colour)
-		SetLine(Corners[8], Vector2.new(Right, Lower), Vector2.new(Right, Lower - ArmY), Colour)
+		local Arms = {
+			{ Vector2.new(Left - Pad, Upper), Vector2.new(Left + ArmX, Upper) },
+			{ Vector2.new(Left, Upper), Vector2.new(Left, Upper + ArmY) },
+			{ Vector2.new(Right + Pad, Upper), Vector2.new(Right - ArmX, Upper) },
+			{ Vector2.new(Right, Upper), Vector2.new(Right, Upper + ArmY) },
+			{ Vector2.new(Left - Pad, Lower), Vector2.new(Left + ArmX, Lower) },
+			{ Vector2.new(Left, Lower), Vector2.new(Left, Lower - ArmY) },
+			{ Vector2.new(Right + Pad, Lower), Vector2.new(Right - ArmX, Lower) },
+			{ Vector2.new(Right, Lower), Vector2.new(Right, Lower - ArmY) }
+		}
+
+		for Index, Arm in Arms do
+			SetOutlinedLine(Corners[Index], Outlines[Index], Arm[1], Arm[2], CornerColour, OutlineColour)
+		end
 	else
-		for _, Line in Corners do
+		for Index, Line in Corners do
 			Line.Visible = false
+			Outlines[Index].Visible = false
 		end
 	end
 
+	-- Tracer to the bottom of the box, or the top when it starts at the top of the screen
+	local Tracer = Entry.Tracer
+
+	if Settings.Tracers then
+		local To = if Settings.TracerOrigin == 'Top' then Vector2.new(Middle.X, Upper) else Vector2.new(Middle.X, Lower)
+		SetLine(Tracer, self:TracerStart(Camera), To, PartColour('TracerColour'))
+	else
+		Tracer.Visible = false
+	end
+
 	self:DrawHealth(Entry, Humanoid, Left, Upper, Height)
-	self:DrawSkeleton(Entry, Model, Humanoid, Camera, Colour)
+	self:DrawSkeleton(Entry, Model, Humanoid, Camera, PartColour('SkeletonColour'))
 
 	-- Name above the box
 	local NameText = Entry.NameText
@@ -11033,13 +11196,123 @@ function ESP:Draw(Entry: any, Camera: Camera, Origin: Vector3): boolean
 	local DistanceText = Entry.DistanceText
 	DistanceText.Visible = Settings.Distance
 
+	-- Distance and the held item stack under the box
+	local Below = Lower + Settings.TextGap
+
 	if Settings.Distance then
 		DistanceText.Text = Settings.DistanceFormat:format(math.floor(Distance + 0.5))
-		DistanceText.Position = Vector2.new(Middle.X, Lower + Settings.TextGap)
+		DistanceText.Position = Vector2.new(Middle.X, Below)
 		DistanceText.Color = TextColour
+		Below += DistanceText.TextBounds.Y
+	end
+
+	local ItemText = Entry.ItemText
+	local Tool = Settings.HeldItem and not Entry.HeldItem and Model:FindFirstChildOfClass('Tool')
+	local Item = if Settings.HeldItem then Entry.HeldItem or (Tool and Tool.Name) or Settings.NoItemText else ''
+
+	ItemText.Visible = Item ~= ''
+
+	if Item ~= '' then
+		if ItemText.Text ~= Item then
+			ItemText.Text = Item
+		end
+
+		ItemText.Position = Vector2.new(Middle.X, Below)
+		ItemText.Color = TextColour
 	end
 
 	return true
+end
+
+
+-- Where tracers start: the middle of an edge of the screen, its centre or the mouse
+function ESP:TracerStart(Camera: Camera): Vector2
+	local Size = if self.ViewSize then self.ViewSize() else Camera.ViewportSize
+	local Origin = self.Settings.TracerOrigin
+
+	-- The preview has no mouse of its own, so it starts at the bottom
+	if Origin == 'Mouse' and not self.Project then
+		return UserInputService:GetMouseLocation()
+	elseif Origin == 'Centre' then
+		return Size / 2
+	elseif Origin == 'Top' then
+		return Vector2.new(Size.X / 2, 0)
+	end
+
+	return Vector2.new(Size.X / 2, Size.Y)
+end
+
+
+-- Chams are a Highlight on the character; no Model turns them off. The preview tints its rig instead
+function ESP:SetChams(Entry: any, Model: Model?, Colour: Color3?)
+	local Settings = self.Settings
+
+	if self.Tint then
+		local Target = Entry.Model
+		if not Target then return end
+
+		local Amount = 1 - Settings.ChamsFill
+		local Key = if Model and Colour then ('%s|%s'):format(Colour:ToHex(), Amount) else 'off'
+
+		if Entry.Tinted ~= Key then
+			Entry.Tinted = Key
+			TintModel(Target, if Model then Colour else nil, Amount)
+		end
+
+		return
+	end
+
+	local Highlight = Entry.Highlight
+
+	if not Model or not Colour then
+		if Highlight then
+			Highlight.Enabled = false
+		end
+
+		return
+	end
+
+	if not Highlight then
+		Highlight = Instance.new('Highlight')
+		Highlight.Name = 'Chams'
+		Highlight.Parent = self:GetChamsFolder()
+		Entry.Highlight = Highlight
+	end
+
+	Highlight.Adornee = Model
+	Highlight.FillColor = Colour
+	Highlight.OutlineColor = Colour
+	Highlight.FillTransparency = Settings.ChamsFill
+	Highlight.OutlineTransparency = Settings.ChamsOutline
+	Highlight.DepthMode = if Settings.ChamsThroughWalls then Enum.HighlightDepthMode.AlwaysOnTop else Enum.HighlightDepthMode.Occluded
+	Highlight.Enabled = true
+end
+
+
+-- Highlights live in a folder of their own: the executor's hidden gui when there is one, otherwise PlayerGui
+function ESP:GetChamsFolder(): Folder
+	if self.ChamsFolder and self.ChamsFolder.Parent then
+		return self.ChamsFolder
+	end
+
+	local Parent = nil
+
+	if type(gethui) == 'function' then
+		local Ok, Hidden = pcall(gethui)
+
+		if Ok and typeof(Hidden) == 'Instance' then
+			Parent = Hidden
+		end
+	end
+
+	Parent = Parent or (LocalPlayer and LocalPlayer:FindFirstChildOfClass('PlayerGui'))
+
+	self.ChamsFolder = Create('Folder', {
+		Name = 'GraphiteChams',
+		Parent = Parent
+	})
+
+	return self.ChamsFolder
 end
 
 
@@ -11170,7 +11443,7 @@ function ESP:AddControls(Parent: any)
 	local function AddColour(Owner: any, Option: string, Name: string)
 		Controls[Option] = Owner:ColorPicker({
 			Name = Name,
-			Default = Settings[Option],
+			Default = Settings[Option] or Settings.Colour,
 			Flag = Flag(Option),
 			Callback = function(Colour: Color3)
 				self:Set(Option, Colour)
@@ -11199,9 +11472,12 @@ function ESP:AddControls(Parent: any)
 	AddToggle(Main, 'Enabled', 'Enabled')
 	AddToggle(Main, 'Boxes', 'Boxes')
 	AddToggle(Main, 'Corners', 'Corner Boxes')
+	AddToggle(Main, 'Chams', 'Chams', 'Fill players in their ESP colour')
 	AddToggle(Main, 'Skeleton', 'Skeleton')
+	AddToggle(Main, 'Tracers', 'Tracers')
 	AddToggle(Main, 'Names', 'Names')
 	AddToggle(Main, 'Distance', 'Distance')
+	AddToggle(Main, 'HeldItem', 'Held Item', 'The tool each player is holding')
 	AddToggle(Main, 'HealthBar', 'Health Bar')
 
 	if Limits.Preview then
@@ -11214,10 +11490,42 @@ function ESP:AddControls(Parent: any)
 
 	AddToggle(Style, 'ShowTeam', 'Show Team', 'Draw players on your team')
 	AddToggle(Style, 'TeamColours', 'Team Colours', "Use each player's team colour")
-	AddColour(Style, 'Colour', 'Colour')
 	AddColour(Style, 'TeamColour', 'Teammate Colour')
+	AddColour(Style, 'BoxColour', 'Box Colour')
+	AddColour(Style, 'CornerColour', 'Corner Colour')
+
+	-- Its transparency bar is the chams fill
+	Controls.ChamsColour = Style:ColorPicker({
+		Name = 'Chams Colour',
+		Default = Settings.ChamsColour or Settings.Colour,
+		Transparency = math.clamp(Settings.ChamsFill, 0, 1),
+		Flag = Flag('ChamsColour'),
+		Callback = function(Colour: Color3, Transparency: number)
+			self:Set('ChamsColour', Colour)
+			self:Set('ChamsFill', Transparency)
+		end
+	})
+
+	AddColour(Style, 'SkeletonColour', 'Skeleton Colour')
+	AddColour(Style, 'TracerColour', 'Tracer Colour')
+	AddColour(Style, 'TextColour', 'Text Colour')
 	AddSlider(Style, 'MaxDistance', 'Max Distance', Limits.MaxDistance, 'm', '0 for no limit')
 	AddSlider(Style, 'Thickness', 'Thickness', Limits.Thickness)
+	AddToggle(Style, 'BoxOutline', 'Box Outlines', 'A dark edge around boxes and corners')
+
+	Controls.TracerOrigin = Style:Dropdown({
+		Name = 'Tracer Origin',
+		Options = TracerOrigins,
+		Default = table.find(TracerOrigins, Settings.TracerOrigin) and Settings.TracerOrigin or 'Bottom',
+		Flag = Flag('TracerOrigin'),
+		Callback = function(Value: any)
+			if table.find(TracerOrigins, Value) then
+				self:Set('TracerOrigin', Value)
+			end
+		end
+	})
+
+	AddToggle(Style, 'ChamsThroughWalls', 'Chams Through Walls', 'Off fills only the parts you can see')
 	AddSlider(Style, 'TextSize', 'Text Size', Limits.TextSize)
 
 	Controls.Font = Style:Dropdown({
@@ -11274,6 +11582,11 @@ function ESP:Destroy()
 	if self.Gui then
 		self.Gui:Destroy()
 		self.Gui = nil
+	end
+
+	if self.ChamsFolder then
+		self.ChamsFolder:Destroy()
+		self.ChamsFolder = nil
 	end
 
 	if self.Window then
